@@ -82,7 +82,10 @@
       "La synchronisation prend plus de temps que prévu. Réessayez dans quelques instants.": "Synchronization is taking longer than expected. Try again in a moment.",
       "Vous n’administrez pas cette organisation.": "You do not administer this organization.",
       "L'actualisation a échoué. Veuillez réessayer.": "The refresh failed. Please try again.",
-      "Connectés au migrateur : {{connected}} sur {{managers}}": "Connected to the migrator: {{connected}} of {{managers}}"
+      "Connectés au migrateur : {{connected}} sur {{managers}}": "Connected to the migrator: {{connected}} of {{managers}}",
+      "Chaque espace sélectionné sera envoyé à Tribu.": "Each selected workspace will be sent to Tribu.",
+      "Vos espaces vont être envoyés à Tribu. La migration peut prendre entre quelques heures et 1 à 2 jours.": "Your workspaces will be sent to Tribu. The migration can take from a few hours to 1 or 2 days.",
+      "Accéder à Tribu": "Go to Tribu"
     }
   },
   "fr": {
