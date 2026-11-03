@@ -4,7 +4,7 @@ from configurations import values
 
 
 class TribuMixin:
-    """upload-broker, which sends the archives to Tribu."""
+    """upload-broker, which sends the archives to Tribu, and the Tribu link."""
 
     # Its tokens come from Menshen, with the MENSHEN_CLIENT_* credentials.
     UPLOAD_BROKER_URL = values.Value(
@@ -26,4 +26,8 @@ class TribuMixin:
     )
     UPLOAD_BROKER_RETRY_WAIT_MIN = values.IntegerValue(
         2, environ_name="UPLOAD_BROKER_RETRY_WAIT_MIN", environ_prefix=None
+    )
+    # Tribu link shown at the end of a migration. No link when empty.
+    TRIBU_FRONTEND_URL = values.Value(
+        "", environ_name="TRIBU_FRONTEND_URL", environ_prefix=None
     )
