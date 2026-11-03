@@ -41,6 +41,7 @@ from .osmose import OsmoseMixin
 from .resana import ResanaMixin
 from .rest_framework import DRFMixin
 from .storage import StorageMixin
+from .tribu import TribuMixin
 
 __all__ = [
     "ApplicationMixin",
@@ -60,4 +61,5 @@ __all__ = [
     "OsmoseMixin",
     "ResanaMixin",
     "StorageMixin",
+    "TribuMixin",
 ]

@@ -51,6 +51,7 @@ main/
 | `ResanaMixin` | `resana.py` | Resana / Interstis source (`RESANA_*`) |
 | `DriveMixin` | `drive.py` | La Suite Drive destination (`DRIVE_*`, `HELP_*`) |
 | `OsmoseMixin` | `osmose.py` | Osmose source (`OSMOSE_*`) |
+| `TribuMixin` | `tribu.py` | Tribu destination (`UPLOAD_BROKER_*`) |
 
 ## Adding a new setting
 

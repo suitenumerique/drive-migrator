@@ -198,6 +198,8 @@ def clear_drive_tokens(user) -> None:
     user.oidc_token_expires_at = None
     user.drive_exchanged_token = ""
     user.drive_exchanged_token_expires_at = None
+    user.upload_broker_exchanged_token = ""
+    user.upload_broker_exchanged_token_expires_at = None
     user.save(
         update_fields=[
             "oidc_access_token",
@@ -205,6 +207,8 @@ def clear_drive_tokens(user) -> None:
             "oidc_token_expires_at",
             "drive_exchanged_token",
             "drive_exchanged_token_expires_at",
+            "upload_broker_exchanged_token",
+            "upload_broker_exchanged_token_expires_at",
             "updated_at",
         ]
     )
