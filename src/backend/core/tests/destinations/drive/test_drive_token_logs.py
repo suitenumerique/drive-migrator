@@ -117,7 +117,7 @@ def test_user_token_refresh_logs_the_expired_token_and_the_new_lifetime(
         patch_drive_http() as http,
     ):
         http.post.return_value.json.return_value = payload
-        DriveUserTokenBackend(user)._get_token()
+        DriveUserTokenBackend(user).get_token()
 
     assert _rendered(mock_logger.info) == [
         "Drive (ProConnect) token refresh for user user-1: access token expired "
@@ -147,7 +147,7 @@ def test_user_token_refresh_logs_the_proconnect_error():
             "400 Bad Request", response=response
         )
         with pytest.raises(DriveTokenExpired):
-            DriveUserTokenBackend(user)._get_token()
+            DriveUserTokenBackend(user).get_token()
 
     assert _rendered(mock_logger.warning) == [
         "Drive (ProConnect) token refresh failed for user user-1: ProConnect "
@@ -163,7 +163,7 @@ def test_user_token_refresh_logs_a_missing_refresh_token():
 
     with patch("core.destinations.drive.drive_backend.logger") as mock_logger:
         with pytest.raises(RuntimeError):
-            DriveUserTokenBackend(user)._get_token()
+            DriveUserTokenBackend(user).get_token()
 
     assert _rendered(mock_logger.warning) == [
         "Drive (ProConnect) token refresh failed for user user-1: "
@@ -205,7 +205,7 @@ def test_user_token_refresh_retried_by_the_session_logs_no_failure(first_outcome
         patch_drive_http() as http,
     ):
         http.post.side_effect = [first_outcome, success]
-        DriveUserTokenBackend(user)._get_token()
+        DriveUserTokenBackend(user).get_token()
 
     mock_logger.warning.assert_not_called()
     assert "succeeded" in _rendered(mock_logger.info)[-1]
@@ -223,7 +223,7 @@ def test_user_token_refresh_logs_a_failure_once_retries_are_exhausted(settings):
     ):
         http.post.side_effect = [_server_error_response(), _server_error_response()]
         with pytest.raises(HTTPError):
-            DriveUserTokenBackend(user)._get_token()
+            DriveUserTokenBackend(user).get_token()
 
     assert http.post.call_count == 2
     assert _rendered(mock_logger.warning) == [
@@ -254,7 +254,7 @@ def test_user_token_refresh_logs_a_missing_access_token():
             "access_token": "new-tok",
             "expires_in": 60,
         }
-        DriveUserTokenBackend(user)._get_token()
+        DriveUserTokenBackend(user).get_token()
 
     assert _rendered(mock_logger.info)[0] == (
         "Drive (ProConnect) token refresh for user user-1: access token missing, "
@@ -272,7 +272,7 @@ def test_user_token_refresh_logs_a_new_access_token_without_expiry():
         patch_drive_http() as http,
     ):
         http.post.return_value.json.return_value = {"access_token": "new-tok"}
-        DriveUserTokenBackend(user)._get_token()
+        DriveUserTokenBackend(user).get_token()
 
     assert _rendered(mock_logger.info)[-1] == (
         "Drive (ProConnect) token refresh succeeded for user user-1: new access "
@@ -297,7 +297,7 @@ def test_user_token_refresh_logs_a_response_without_access_token(
     ):
         http.post.return_value.json.side_effect = [json_outcome]
         with pytest.raises(expected_error):
-            DriveUserTokenBackend(user)._get_token()
+            DriveUserTokenBackend(user).get_token()
 
     assert _rendered(mock_logger.warning) == [
         "Drive (ProConnect) token refresh failed for user user-1: ProConnect "
@@ -316,7 +316,7 @@ def test_user_token_refresh_logs_another_request_error():
     ):
         http.post.side_effect = TooManyRedirects("too many")
         with pytest.raises(TooManyRedirects):
-            DriveUserTokenBackend(user)._get_token()
+            DriveUserTokenBackend(user).get_token()
 
     assert _rendered(mock_logger.warning) == [
         "Drive (ProConnect) token refresh failed for user user-1: ProConnect "

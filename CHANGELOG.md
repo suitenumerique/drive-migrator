@@ -13,6 +13,8 @@ and this project adheres to
 - frontend: added search to the organization select menu #364
 - backend: enable a feature flag for chosen users
 - backend: keep the request_id of each migration run to find its logs
+- Integrate a new Drive `"user_exchanged_token"` auth mode, exchanging the
+  ProConnect token with Menshen
 
 ### Fixed
 

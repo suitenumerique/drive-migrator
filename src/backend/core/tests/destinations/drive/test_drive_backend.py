@@ -92,7 +92,7 @@ def _validation_error(status_code, code, detail, attr="item"):
 
 
 def test_service_account_get_token_calls_client_credentials(settings):
-    """_get_token() fetches a token via client_credentials when none is cached."""
+    """get_token() fetches a token via client_credentials when none is cached."""
     settings.DRIVE_OIDC_TOKEN_ENDPOINT = "https://oidc.example.com/token"
     settings.DRIVE_OIDC_CLIENT_ID = "client-id"
     settings.DRIVE_OIDC_CLIENT_SECRET = "client-secret"
@@ -105,7 +105,7 @@ def test_service_account_get_token_calls_client_credentials(settings):
         mock_requests.post.return_value.raise_for_status = MagicMock()
 
         backend = DriveServiceAccountBackend()
-        token = backend._get_token()
+        token = backend.get_token()
 
     mock_requests.post.assert_called_once_with(
         "https://oidc.example.com/token",
@@ -121,7 +121,7 @@ def test_service_account_get_token_calls_client_credentials(settings):
 
 
 def test_service_account_get_token_uses_cache_when_valid(settings):
-    """_get_token() reuses the cached token when it has not yet expired."""
+    """get_token() reuses the cached token when it has not yet expired."""
     settings.DRIVE_OIDC_TOKEN_ENDPOINT = "https://oidc.example.com/token"
     settings.DRIVE_OIDC_CLIENT_ID = "client-id"
     settings.DRIVE_OIDC_CLIENT_SECRET = "client-secret"
@@ -131,14 +131,14 @@ def test_service_account_get_token_uses_cache_when_valid(settings):
     backend._token_expires_at = timezone.now() + timedelta(hours=1)
 
     with patch_drive_http() as mock_requests:
-        token = backend._get_token()
+        token = backend.get_token()
 
     mock_requests.post.assert_not_called()
     assert token == "cached-tok"
 
 
 def test_service_account_get_token_refreshes_when_expired(settings):
-    """_get_token() refreshes via client_credentials when the cached token is expired."""
+    """get_token() refreshes via client_credentials when the cached token is expired."""
     settings.DRIVE_OIDC_TOKEN_ENDPOINT = "https://oidc.example.com/token"
     settings.DRIVE_OIDC_CLIENT_ID = "client-id"
     settings.DRIVE_OIDC_CLIENT_SECRET = "client-secret"
@@ -153,7 +153,7 @@ def test_service_account_get_token_refreshes_when_expired(settings):
             "expires_in": 3600,
         }
         mock_requests.post.return_value.raise_for_status = MagicMock()
-        token = backend._get_token()
+        token = backend.get_token()
 
     assert token == "new-tok"
     mock_requests.post.assert_called_once()
@@ -175,14 +175,14 @@ def test_service_account_refresh_retries_on_timeout_then_succeeds(settings):
 
     with patch_drive_http() as mock_requests:
         mock_requests.post.side_effect = [Timeout("timed out"), success_response]
-        token = backend._get_token()
+        token = backend.get_token()
 
     assert token == "new-tok"
     assert mock_requests.post.call_count == 2
 
 
 def test_service_account_get_token_refreshes_within_buffer(settings):
-    """_get_token() refreshes proactively when the token expires within 10 seconds."""
+    """get_token() refreshes proactively when the token expires within 10 seconds."""
     settings.DRIVE_OIDC_TOKEN_ENDPOINT = "https://oidc.example.com/token"
     settings.DRIVE_OIDC_CLIENT_ID = "client-id"
     settings.DRIVE_OIDC_CLIENT_SECRET = "client-secret"
@@ -197,7 +197,7 @@ def test_service_account_get_token_refreshes_within_buffer(settings):
             "expires_in": 3600,
         }
         mock_requests.post.return_value.raise_for_status = MagicMock()
-        token = backend._get_token()
+        token = backend.get_token()
 
     assert token == "refreshed-tok"
 
@@ -512,21 +512,21 @@ def _make_user(
 
 
 def test_user_token_uses_stored_access_token_when_valid():
-    """_get_token() returns the user's stored access token when not expired."""
+    """get_token() returns the user's stored access token when not expired."""
     user = _make_user(
         access_token="stored-tok",
         expires_at=timezone.now() + timedelta(hours=1),
     )
 
     with patch_drive_http() as mock_requests:
-        token = DriveUserTokenBackend(user)._get_token()
+        token = DriveUserTokenBackend(user).get_token()
 
     mock_requests.post.assert_not_called()
     assert token == "stored-tok"
 
 
 def test_user_token_refreshes_when_access_token_expired(settings):
-    """_get_token() uses the refresh_token when the stored access token is expired."""
+    """get_token() uses the refresh_token when the stored access token is expired."""
     settings.OIDC_OP_TOKEN_ENDPOINT = "https://oidc.example.com/token"
     settings.OIDC_RP_CLIENT_ID = "osmose-client"
     settings.OIDC_RP_CLIENT_SECRET = "osmose-secret"
@@ -543,7 +543,7 @@ def test_user_token_refreshes_when_access_token_expired(settings):
             "expires_in": 60,
         }
         mock_requests.post.return_value.raise_for_status = MagicMock()
-        token = DriveUserTokenBackend(user)._get_token()
+        token = DriveUserTokenBackend(user).get_token()
 
     mock_requests.post.assert_called_once_with(
         "https://oidc.example.com/token",
@@ -576,7 +576,7 @@ def test_user_token_refresh_retries_on_timeout_then_succeeds(settings):
 
     with patch_drive_http() as mock_requests:
         mock_requests.post.side_effect = [Timeout("timed out"), success_response]
-        token = DriveUserTokenBackend(user)._get_token()
+        token = DriveUserTokenBackend(user).get_token()
 
     assert token == "new-tok"
     assert mock_requests.post.call_count == 2
@@ -601,7 +601,7 @@ def test_user_token_refresh_persists_new_tokens_to_user(settings):
             "expires_in": 60,
         }
         mock_requests.post.return_value.raise_for_status = MagicMock()
-        DriveUserTokenBackend(user)._get_token()
+        DriveUserTokenBackend(user).get_token()
 
     assert decrypt_token(user.oidc_access_token) == "new-access"
     assert decrypt_token(user.oidc_refresh_token) == "new-refresh"
@@ -635,13 +635,13 @@ def test_user_token_refresh_keeps_old_refresh_token_when_none_returned(settings)
             # no refresh_token in response
         }
         mock_requests.post.return_value.raise_for_status = MagicMock()
-        DriveUserTokenBackend(user)._get_token()
+        DriveUserTokenBackend(user).get_token()
 
     assert decrypt_token(user.oidc_refresh_token) == "keep-this-refresh"
 
 
 def test_user_token_raises_when_no_refresh_token():
-    """_get_token() raises RuntimeError when the token is expired and no refresh_token is stored."""
+    """get_token() raises RuntimeError when the token is expired and no refresh_token is stored."""
     user = _make_user(
         access_token="expired-tok",
         refresh_token="",
@@ -649,7 +649,7 @@ def test_user_token_raises_when_no_refresh_token():
     )
 
     with pytest.raises(DriveTokenExpired, match="No refresh token stored"):
-        DriveUserTokenBackend(user)._get_token()
+        DriveUserTokenBackend(user).get_token()
 
 
 def test_user_token_raises_drive_token_expired_when_refresh_is_refused(settings):
@@ -665,7 +665,7 @@ def test_user_token_raises_drive_token_expired_when_refresh_is_refused(settings)
         response.json.return_value = {"error": "invalid_grant"}
         response.raise_for_status.side_effect = HTTPError(response=response)
         with pytest.raises(DriveTokenExpired):
-            DriveUserTokenBackend(user)._get_token()
+            DriveUserTokenBackend(user).get_token()
 
 
 def test_user_token_refresh_refused_for_the_client_is_not_an_expired_token(settings):
@@ -682,7 +682,7 @@ def test_user_token_refresh_refused_for_the_client_is_not_an_expired_token(setti
         response.json.return_value = {"error": "invalid_client"}
         response.raise_for_status.side_effect = HTTPError(response=response)
         with pytest.raises(HTTPError) as exc_info:
-            DriveUserTokenBackend(user)._get_token()
+            DriveUserTokenBackend(user).get_token()
 
     assert not isinstance(exc_info.value, DriveTokenExpired)
 
@@ -845,13 +845,13 @@ def test_user_token_decrypts_stored_access_token_on_init():
 
 
 def test_user_token_get_token_returns_decrypted_plaintext():
-    """_get_token() returns the plaintext token usable in HTTP headers."""
+    """get_token() returns the plaintext token usable in HTTP headers."""
     user = _make_user(
         access_token="secret-access",
         expires_at=timezone.now() + timedelta(hours=1),
     )
     with patch_drive_http():
-        token = DriveUserTokenBackend(user)._get_token()
+        token = DriveUserTokenBackend(user).get_token()
     assert token == "secret-access"
 
 
@@ -873,7 +873,7 @@ def test_user_token_refresh_stores_access_token_encrypted(settings):
             "expires_in": 60,
         }
         mock_requests.post.return_value.raise_for_status = MagicMock()
-        DriveUserTokenBackend(user)._get_token()
+        DriveUserTokenBackend(user).get_token()
 
     assert user.oidc_access_token != "new-plaintext-access"
     assert decrypt_token(user.oidc_access_token) == "new-plaintext-access"
@@ -898,7 +898,7 @@ def test_user_token_refresh_stores_refresh_token_encrypted(settings):
             "expires_in": 60,
         }
         mock_requests.post.return_value.raise_for_status = MagicMock()
-        DriveUserTokenBackend(user)._get_token()
+        DriveUserTokenBackend(user).get_token()
 
     assert user.oidc_refresh_token != "new-plaintext-refresh"
     assert decrypt_token(user.oidc_refresh_token) == "new-plaintext-refresh"
