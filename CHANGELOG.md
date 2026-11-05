@@ -8,6 +8,11 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- Integrate a new Drive `"user_exchanged_token"` auth mode, exchanging the
+  ProConnect token with Menshen
+
 ### Fixed
 
 - frontend: fix alert adress link 
