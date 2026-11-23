@@ -100,10 +100,9 @@ export const ManagersModal = ({ target, onClose }: Props) => {
       {data && target && (
         <div className="adm-modal-body">
           <p className="adm-muted">
-            {t('{{connected}} sur {{managers}} connecté au migrateur', {
+            {t('Connectés au migrateur : {{connected}} sur {{managers}}', {
               connected: data.connected_count,
               managers: data.managers_count,
-              count: data.connected_count,
             })}
           </p>
           <ul className="adm-people">

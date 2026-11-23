@@ -91,6 +91,11 @@ const board = (organizationId: string) => (
     organizations={[organization('org-1'), organization('org-2')]}
     organizationId={organizationId}
     onOrganizationChange={jest.fn()}
+    onSyncRequest={jest.fn()}
+    syncing={false}
+    syncFeedback={{ kind: 'idle' }}
+    onDismissSyncFeedback={jest.fn()}
+    dataRevision={0}
   />
 );
 
