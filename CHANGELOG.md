@@ -11,6 +11,7 @@ and this project adheres to
 ### Added
 
 - backend: add organization admin reporting API #331
+- ✨(frontend) add the organization admin view #335
 - Show the raised error name in the task result admin list #342
 
 ### Changed
