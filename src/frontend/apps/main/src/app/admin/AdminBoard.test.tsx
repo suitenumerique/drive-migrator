@@ -42,6 +42,9 @@ jest.mock('@gouvfr-lasuite/cunningham-react', () => ({
 jest.mock('@gouvfr-lasuite/ui-kit', () => ({
   Filter: () => null,
 }));
+jest.mock('./ManagersModal', () => ({
+  ManagersModal: () => null,
+}));
 
 const mockFetchAPI = fetchAPI as jest.MockedFunction<typeof fetchAPI>;
 
