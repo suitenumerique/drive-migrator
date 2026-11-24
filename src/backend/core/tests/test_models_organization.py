@@ -1,10 +1,10 @@
-"""Organization.from_external_id."""
+"""Organization.from_external_id and User.administers."""
 
 from unittest.mock import patch
 
 import pytest
 
-from core.factories import OrganizationFactory
+from core.factories import OrganizationFactory, UserFactory
 from core.models import Organization
 
 pytestmark = pytest.mark.django_db
@@ -33,3 +33,13 @@ def test_from_external_id_raises_when_the_conflicting_row_is_not_found():
     with patch.object(Organization, "_find_by_external_id", return_value=None):
         with pytest.raises(Exception):  # noqa: B017
             Organization.from_external_id("12", "", from_portal=True)
+
+
+def test_user_administers_only_its_organizations():
+    user = UserFactory()
+    mine = OrganizationFactory()
+    mine.admins.add(user)
+
+    assert user.administers(mine)
+    assert not user.administers(OrganizationFactory())
+    assert not user.administers(None)
