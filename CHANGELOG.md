@@ -10,6 +10,7 @@ and this project adheres to
 
 ### Added
 
+- backend: add organization model and admin reporting migration
 - Show the raised error name in the task result admin list #342
 
 ### Changed
