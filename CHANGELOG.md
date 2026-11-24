@@ -13,6 +13,7 @@ and this project adheres to
 - backend: add organization model and admin reporting migration
 - backend: add organization admin reporting
 - backend: sync administered resana organizations
+- backend: sync one organization workspaces on demand
 - Show the raised error name in the task result admin list #342
 
 ### Changed
