@@ -137,6 +137,7 @@ class ResanaAuthCallbackView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        """Exchange the authorization code and redirect. Nothing is synced here."""
         if request.query_params.get("error"):
             return _failure_redirect(request.query_params["error"])
 
