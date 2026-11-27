@@ -10,6 +10,9 @@ and this project adheres to
 
 ### Fixed
 
+- Log Resana files whose folder matches no GED folder
+- Email Resana duplicate files found after the access mail
+- Email Resana duplicate file names and paths for the user to sort
 - Download Resana restricted files via the PHP portal, not file grants
 - List Resana folder files from tabInformation so restricted ones migrate
 - Skip Resana default inbox when granting root folder access

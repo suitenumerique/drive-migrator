@@ -220,6 +220,7 @@ def test_finalize_export_leaves_folder_grants_in_place_after_unlocking(
             "workspace_locked_by_us": True,
             "folders_granted_by_us": ["root"],
             "permissions_removed": [{"id": "child", "name": "Secret"}],
+            "php_folders": [{"id": "root", "name": "Root", "dossier_mere": None}],
         },
     )
     order = []
@@ -242,6 +243,7 @@ def test_finalize_export_leaves_folder_grants_in_place_after_unlocking(
     assert workspace.source_lock_state["permissions_removed"] == [
         {"id": "child", "name": "Secret"}
     ]
+    assert "php_folders" not in workspace.source_lock_state
 
 
 def test_begin_export_grants_access_to_our_own_php_user_id(monkeypatch, settings):
@@ -511,6 +513,7 @@ def test_begin_export_persists_lock_state_in_database(monkeypatch, settings):
         "slug": "2137419",
         "workspace_locked_by_us": True,
         "folders_granted_by_us": ["f1", "f2"],
+        "php_folders": _root_folders(["f1", "f2"]),
     }
 
 

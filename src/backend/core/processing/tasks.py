@@ -34,27 +34,43 @@ logger = get_task_logger(__name__)
 
 
 def _notify_removed_folder_permissions(user, workspace) -> None:
-    """Email the starter that folder access stays limited to their account. Once only."""
+    """Email the starter about folder access and duplicate files.
+
+    Each part is sent once. A duplicate list found after the access mail
+    still goes out, without repeating the access paragraph.
+    """
     state = workspace.source_lock_state
     if not isinstance(state, dict):
         return
     granted = state.get("folders_granted_by_us") or []
     removed = state.get("permissions_removed") or []
-    if (not granted and not removed) or state.get("permissions_mail_sent"):
+    duplicates = state.get("duplicate_files") or []
+    access_pending = bool(granted or removed) and not state.get("permissions_mail_sent")
+    duplicates_pending = bool(duplicates) and not state.get("duplicate_files_mail_sent")
+    if not access_pending and not duplicates_pending:
         return
+    if access_pending:
+        title = _("Les accès aux dossiers de l'espace %(title)s ont été limités") % {
+            "title": workspace.title
+        }
+    else:
+        title = _("Des fichiers en double dans l'espace %(title)s ont été détectés") % {
+            "title": workspace.title
+        }
     try:
         MailsManager().send_migration_mail(
             user,
             workspace,
             "folder_permissions_removed",
             {
-                "title": _(
-                    f"Les accès aux dossiers de l'espace "
-                    f"{workspace.title} ont été limités"
+                "title": title,
+                "access_limited": access_pending,
+                "removed_folders": (
+                    [item.get("name") or item.get("id") for item in removed]
+                    if access_pending
+                    else []
                 ),
-                "removed_folders": [
-                    item.get("name") or item.get("id") for item in removed
-                ],
+                "duplicate_files": duplicates if duplicates_pending else [],
             },
         )
     except Exception:  # pylint: disable=broad-exception-caught
@@ -66,7 +82,12 @@ def _notify_removed_folder_permissions(user, workspace) -> None:
             workspace.id,
         )
         return
-    workspace.source_lock_state.update({"permissions_mail_sent": True})
+    sent = {}
+    if access_pending:
+        sent["permissions_mail_sent"] = True
+    if duplicates_pending:
+        sent["duplicate_files_mail_sent"] = True
+    workspace.source_lock_state.update(sent)
     try:
         workspace.save(update_fields=["source_lock_state"])
     except DatabaseError:

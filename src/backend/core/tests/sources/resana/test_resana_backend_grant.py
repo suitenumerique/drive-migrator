@@ -366,6 +366,47 @@ def test_get_workspace_structure_adds_php_only_file(monkeypatch, settings):
         "?-espace-administrateur,-contexte-pour-les-agents-de-code.pdf"
     )
     assert extra.raw_data == {"php": True, "slug": "2137419"}
+    mock_lock.return_value.list_folders.assert_called_once()
+
+
+def test_get_workspace_structure_reuses_php_folders_from_begin_export(
+    monkeypatch, settings
+):
+    """The folder list saved by begin_export is used; getFolders is not called again."""
+    settings.RESANA_API_ENDPOINT = "https://resana.example.com/api"
+    settings.RESANA_WEB_ENDPOINT = "https://resana-web.example.test"
+    php_folders = [
+        {
+            "id": "12677637",
+            "name": "DOSSIER AVEC FICHIER USER 1",
+            "dossier_mere": None,
+        }
+    ]
+    workspace = WorkspaceFactory(
+        source_type="resana",
+        migration_user=UserFactory(),
+        source_lock_state={"slug": "2137419", "php_folders": php_folders},
+    )
+
+    _mock_tm, _members, mock_lock, _logger = _stub_resana_clients(
+        monkeypatch, stub_members=False, configure_lock=False
+    )
+    mock_ged = MagicMock()
+    monkeypatch.setattr("core.sources.resana.backend.InterstisClient", mock_ged)
+    mock_ged.return_value.explore.side_effect = lambda uuid: _structure_explore(
+        uuid, workspace.source_id
+    )
+    mock_lock.return_value.list_files.return_value = [
+        {
+            "id": "48006411",
+            "name": "secret",
+            "extension": ".pdf",
+        }
+    ]
+    result = ResanaSourceBackend().get_workspace_structure(workspace)
+
+    mock_lock.return_value.list_folders.assert_not_called()
+    assert any(item.id == "48006411" for item in result.children[0].files)
 
 
 def test_get_workspace_structure_skips_php_name_duplicates(monkeypatch, settings):
@@ -399,6 +440,244 @@ def test_get_workspace_structure_skips_php_name_duplicates(monkeypatch, settings
     result = ResanaSourceBackend().get_workspace_structure(workspace)
 
     assert [item.id for item in result.children[0].files] == ["ged-1"]
+
+
+def test_get_workspace_structure_keeps_restricted_file_on_name_clash(
+    monkeypatch, settings
+):
+    """A restricted PHP file that shares a GED name is kept, and mailed."""
+    settings.RESANA_API_ENDPOINT = "https://resana.example.com/api"
+    settings.RESANA_WEB_ENDPOINT = "https://resana-web.example.test"
+    workspace = WorkspaceFactory(
+        source_type="resana",
+        migration_user=UserFactory(),
+        source_lock_state={"slug": "2137419"},
+    )
+
+    _mock_tm, _members, mock_lock, _logger = _stub_resana_clients(
+        monkeypatch, stub_members=False, configure_lock=False
+    )
+    mock_ged = MagicMock()
+    monkeypatch.setattr("core.sources.resana.backend.InterstisClient", mock_ged)
+    mock_ged.return_value.explore.side_effect = lambda uuid: _structure_explore(
+        uuid, workspace.source_id
+    )
+    mock_lock.return_value.list_folders.return_value = [
+        {
+            "id": "12677637",
+            "name": "DOSSIER AVEC FICHIER USER 1",
+            "dossier_mere": None,
+        }
+    ]
+    mock_lock.return_value.list_files.return_value = [
+        {
+            "id": "48006411",
+            "name": "open",
+            "extension": ".odt",
+            "droit": {"type": "utilisateur", "tabId": ["999"]},
+        }
+    ]
+    result = ResanaSourceBackend().get_workspace_structure(workspace)
+
+    names = [item.name_with_extension for item in result.children[0].files]
+    assert "open.odt" in names
+    assert "open (48006411).odt" in names
+    workspace.refresh_from_db()
+    assert workspace.source_lock_state["duplicate_files"] == [
+        {"name": "open.odt", "path": "DOSSIER AVEC FICHIER USER 1"}
+    ]
+
+
+def test_get_workspace_structure_clears_duplicate_mail_when_the_list_changes(
+    monkeypatch, settings
+):
+    """A different duplicate list must be mailed again after a earlier send."""
+    settings.RESANA_API_ENDPOINT = "https://resana.example.com/api"
+    settings.RESANA_WEB_ENDPOINT = "https://resana-web.example.test"
+    workspace = WorkspaceFactory(
+        source_type="resana",
+        migration_user=UserFactory(),
+        source_lock_state={
+            "slug": "2137419",
+            "duplicate_files": [{"name": "old.odt", "path": "Autre"}],
+            "duplicate_files_mail_sent": True,
+        },
+    )
+
+    _mock_tm, _members, mock_lock, _logger = _stub_resana_clients(
+        monkeypatch, stub_members=False, configure_lock=False
+    )
+    mock_ged = MagicMock()
+    monkeypatch.setattr("core.sources.resana.backend.InterstisClient", mock_ged)
+    mock_ged.return_value.explore.side_effect = lambda uuid: _structure_explore(
+        uuid, workspace.source_id
+    )
+    mock_lock.return_value.list_folders.return_value = [
+        {
+            "id": "12677637",
+            "name": "DOSSIER AVEC FICHIER USER 1",
+            "dossier_mere": None,
+        }
+    ]
+    mock_lock.return_value.list_files.return_value = [
+        {
+            "id": "48006411",
+            "name": "open",
+            "extension": ".odt",
+            "droit": {"type": "utilisateur", "tabId": ["999"]},
+        }
+    ]
+    ResanaSourceBackend().get_workspace_structure(workspace)
+
+    workspace.refresh_from_db()
+    assert workspace.source_lock_state["duplicate_files"] == [
+        {"name": "open.odt", "path": "DOSSIER AVEC FICHIER USER 1"}
+    ]
+    assert "duplicate_files_mail_sent" not in workspace.source_lock_state
+
+
+def test_get_workspace_structure_keeps_duplicate_mail_when_the_list_is_unchanged(
+    monkeypatch, settings
+):
+    """The same duplicate list must not be mailed twice."""
+    settings.RESANA_API_ENDPOINT = "https://resana.example.com/api"
+    settings.RESANA_WEB_ENDPOINT = "https://resana-web.example.test"
+    duplicates = [{"name": "open.odt", "path": "DOSSIER AVEC FICHIER USER 1"}]
+    workspace = WorkspaceFactory(
+        source_type="resana",
+        migration_user=UserFactory(),
+        source_lock_state={
+            "slug": "2137419",
+            "duplicate_files": duplicates,
+            "duplicate_files_mail_sent": True,
+        },
+    )
+
+    _mock_tm, _members, mock_lock, _logger = _stub_resana_clients(
+        monkeypatch, stub_members=False, configure_lock=False
+    )
+    mock_ged = MagicMock()
+    monkeypatch.setattr("core.sources.resana.backend.InterstisClient", mock_ged)
+    mock_ged.return_value.explore.side_effect = lambda uuid: _structure_explore(
+        uuid, workspace.source_id
+    )
+    mock_lock.return_value.list_folders.return_value = [
+        {
+            "id": "12677637",
+            "name": "DOSSIER AVEC FICHIER USER 1",
+            "dossier_mere": None,
+        }
+    ]
+    mock_lock.return_value.list_files.return_value = [
+        {
+            "id": "48006411",
+            "name": "open",
+            "extension": ".odt",
+            "droit": {"type": "utilisateur", "tabId": ["999"]},
+        }
+    ]
+    ResanaSourceBackend().get_workspace_structure(workspace)
+
+    workspace.refresh_from_db()
+    assert workspace.source_lock_state["duplicate_files"] == duplicates
+    assert workspace.source_lock_state["duplicate_files_mail_sent"] is True
+
+
+def test_get_workspace_structure_skips_ambiguous_ged_folder_names(
+    monkeypatch, settings
+):
+    """PHP files under a path that matches two GED folders are not migrated."""
+    settings.RESANA_API_ENDPOINT = "https://resana.example.com/api"
+    settings.RESANA_WEB_ENDPOINT = "https://resana-web.example.test"
+    workspace = WorkspaceFactory(
+        source_type="resana",
+        migration_user=UserFactory(),
+        source_lock_state={"slug": "2137419"},
+    )
+
+    def _explore(uuid):
+        if uuid == workspace.source_id:
+            return [
+                {
+                    "folders": [
+                        {"uuid": "a", "name": "Doublon"},
+                        {"uuid": "b", "name": "Doublon"},
+                    ],
+                    "files": [],
+                }
+            ]
+        return [{"folders": [], "files": []}]
+
+    _mock_tm, _members, mock_lock, _logger = _stub_resana_clients(
+        monkeypatch, stub_members=False, configure_lock=False
+    )
+    mock_ged = MagicMock()
+    monkeypatch.setattr("core.sources.resana.backend.InterstisClient", mock_ged)
+    mock_ged.return_value.explore.side_effect = _explore
+    mock_lock.return_value.list_folders.return_value = [
+        {"id": "php-1", "name": "Doublon", "dossier_mere": None}
+    ]
+    mock_lock.return_value.list_files.return_value = [
+        {"id": "hidden", "name": "secret.odt"}
+    ]
+    result = ResanaSourceBackend().get_workspace_structure(workspace)
+
+    assert all(not folder.files for folder in result.children)
+    workspace.refresh_from_db()
+    assert workspace.source_lock_state["duplicate_files"] == [
+        {"name": "secret.odt", "path": "Doublon"}
+    ]
+
+
+def test_get_workspace_structure_logs_php_files_with_no_ged_folder(
+    monkeypatch, settings, caplog
+):
+    """A PHP folder that matches no GED folder is skipped and logged, not mailed."""
+    settings.RESANA_API_ENDPOINT = "https://resana.example.com/api"
+    settings.RESANA_WEB_ENDPOINT = "https://resana-web.example.test"
+    workspace = WorkspaceFactory(
+        source_type="resana",
+        migration_user=UserFactory(),
+        source_lock_state={"slug": "2137419"},
+    )
+
+    def _explore(uuid):
+        if uuid == workspace.source_id:
+            return [
+                {
+                    "folders": [{"uuid": "a", "name": "Autre"}],
+                    "files": [],
+                }
+            ]
+        return [{"folders": [], "files": []}]
+
+    _mock_tm, _members, mock_lock, _logger = _stub_resana_clients(
+        monkeypatch, stub_members=False, configure_lock=False
+    )
+    mock_ged = MagicMock()
+    monkeypatch.setattr("core.sources.resana.backend.InterstisClient", mock_ged)
+    mock_ged.return_value.explore.side_effect = _explore
+    mock_lock.return_value.list_folders.return_value = [
+        {"id": "php-1", "name": "Inconnu", "dossier_mere": None}
+    ]
+    mock_lock.return_value.list_files.return_value = [
+        {"id": "hidden", "name": "secret.odt"},
+        {"id": "blank", "name": ""},
+    ]
+    with caplog.at_level("WARNING", logger="core.sources.resana.backend"):
+        result = ResanaSourceBackend().get_workspace_structure(workspace)
+
+    assert all(not folder.files for folder in result.children)
+    workspace.refresh_from_db()
+    assert workspace.source_lock_state["duplicate_files"] == []
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelname == "WARNING"
+    ]
+    assert warnings == [
+        "Resana file secret.odt at Inconnu matches no GED folder, skipping it"
+    ]
 
 
 def test_get_workspace_structure_skips_default_inbox_files(monkeypatch, settings):
