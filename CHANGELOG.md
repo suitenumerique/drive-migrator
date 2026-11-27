@@ -10,6 +10,7 @@ and this project adheres to
 
 ### Fixed
 
+- Send perimeterId on Resana getFolders so locked folders are listed
 - Keep Resana debug logs from failing a successful call
 
 ## [v0.14.0] - 2026-11-26
