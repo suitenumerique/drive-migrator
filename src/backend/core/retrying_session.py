@@ -1,5 +1,6 @@
 """requests.Session that retries transient failures of requests."""
 
+import logging
 import re
 import secrets
 import ssl
@@ -167,6 +168,9 @@ class RetryingSession(requests.Session):
             "request_id": kwargs["headers"]["X-Request-ID"],
         }
         started_at = time.monotonic()
+        payload = kwargs.get("data")
+        if payload is None:
+            payload = kwargs.get("json")
         try:
             response = super().request(method, url, *args, **kwargs)
         except Exception as error:
@@ -177,6 +181,15 @@ class RetryingSession(requests.Session):
                 error=type(error).__name__,
                 duration_ms=round((time.monotonic() - started_at) * 1000),
             )
+            if self.settings_prefix == "RESANA":
+                self._debug_resana(
+                    "Resana HTTP %s %s params=%s data=%s error=%s",
+                    method.upper(),
+                    fields["url"],
+                    kwargs.get("params"),
+                    payload,
+                    type(error).__name__,
+                )
             raise
         logger.info(
             "http_request",
@@ -184,7 +197,31 @@ class RetryingSession(requests.Session):
             status=response.status_code,
             duration_ms=round((time.monotonic() - started_at) * 1000),
         )
+        if self.settings_prefix == "RESANA":
+            try:
+                if self.retry_logger.isEnabledFor(logging.DEBUG):
+                    body = "<streamed>" if kwargs.get("stream") else response.text
+                    self.retry_logger.debug(
+                        "Resana HTTP %s %s params=%s data=%s status=%s body=%s",
+                        method.upper(),
+                        fields["url"],
+                        kwargs.get("params"),
+                        payload,
+                        response.status_code,
+                        body,
+                    )
+            except Exception:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+                return response
         return response
+
+    def _debug_resana(self, template, *args) -> None:
+        """Best-effort Resana debug line. A logging failure must not fail the call."""
+        if not self.retry_logger.isEnabledFor(logging.DEBUG):
+            return
+        try:
+            self.retry_logger.debug(template, *args)
+        except Exception:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+            return
 
     # pylint: disable-next=arguments-differ
     def request(self, method, url, *args, retry=None, log_path=True, **kwargs):
