@@ -10,6 +10,7 @@ and this project adheres to
 
 ### Fixed
 
+- Grant Resana roots first, recover from child or parent-locked errors
 - Send perimeterId on Resana getFolders so locked folders are listed
 - Keep Resana debug logs from failing a successful call
 
