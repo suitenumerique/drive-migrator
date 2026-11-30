@@ -1,7 +1,5 @@
 """Tests for the organization admin reporting API."""
 
-from unittest.mock import patch
-
 from django.test import override_settings
 from django.utils import timezone
 
@@ -9,7 +7,12 @@ import pytest
 from django_celery_results.models import TaskResult
 
 from core import factories
-from core.admin_reporting import organization_stats
+from core.admin_reporting import (
+    admin_workspaces,
+    annotate_admin_workspaces,
+    organization_stats,
+    validate_list_params,
+)
 from core.models import ExtraTaskInfo, FeatureFlag, Workspace
 
 pytestmark = pytest.mark.django_db
@@ -18,36 +21,57 @@ CONTEXT = "/api/v1.0/admin/context"
 WORKSPACES = "/api/v1.0/admin/workspaces"
 
 
-def _flag(active):
+@pytest.fixture
+def enable_admin_reporting():
+    """Turn the admin reporting flag on. No Resana session is involved."""
     FeatureFlag.objects.update_or_create(
         name=FeatureFlag.Name.ADMIN_REPORTING,
-        defaults={"is_active": active},
-    )
-
-
-def _run(workspace, task_id, status="SUCCESS", report=None, check_passed=None):
-    return ExtraTaskInfo.objects.create(
-        workspace=workspace,
-        task_result=TaskResult.objects.create(
-            task_id=task_id,
-            status=status,
-            date_done=timezone.now(),
-        ),
-        integrity_report=report or {},
-        integrity_check_passed=check_passed,
-        has_integrity_check_passed=check_passed,
+        defaults={"is_active": True},
     )
 
 
 @pytest.fixture
-def feature_enabled():
-    """Turn the admin reporting flag on. No Resana session is involved."""
-    _flag(True)
+def disable_admin_reporting():
+    """Turn the admin reporting flag off."""
+    FeatureFlag.objects.update_or_create(
+        name=FeatureFlag.Name.ADMIN_REPORTING,
+        defaults={"is_active": False},
+    )
+
+
+@pytest.fixture(name="extra_task")
+def fixture_extra_task():
+    """Create a TaskResult and ExtraTaskInfo for a workspace."""
+
+    def create(workspace, task_id, status="SUCCESS", report=None, check_passed=None):
+        return ExtraTaskInfo.objects.create(
+            workspace=workspace,
+            task_result=TaskResult.objects.create(
+                task_id=task_id,
+                status=status,
+                date_done=timezone.now(),
+            ),
+            integrity_report=report or {},
+            integrity_check_passed=check_passed,
+            has_integrity_check_passed=check_passed,
+        )
+
+    return create
+
+
+@pytest.fixture(name="managers_url")
+def fixture_managers_url():
+    """URL of the managers modal for one workspace."""
+
+    def url(workspace):
+        return f"/api/v1.0/admin/workspaces/{workspace.id}/managers"
+
+    return url
 
 
 def reporting(test):
     """Apply the feature flag fixture without a pylint-visible argument."""
-    return pytest.mark.usefixtures("feature_enabled")(test)
+    return pytest.mark.usefixtures("enable_admin_reporting")(test)
 
 
 def test_context_anonymous(client):
@@ -56,9 +80,9 @@ def test_context_anonymous(client):
     assert response.status_code == 401
 
 
+@pytest.mark.usefixtures("disable_admin_reporting")
 def test_context_flag_off(client):
     """An inactive flag refuses the route."""
-    _flag(False)
     user = factories.UserFactory()
     client.force_login(user)
     response = client.get(CONTEXT)
@@ -265,7 +289,7 @@ def test_gap_from_refused_files(client):
 
 
 @reporting
-def test_gap_from_integrity_exposes_counts_and_origin(client):
+def test_gap_from_integrity_exposes_counts_and_origin(client, extra_task):
     """A failed integrity check is GAP and exposes the latest successful run."""
     user = factories.UserFactory()
     client.force_login(user)
@@ -274,7 +298,7 @@ def test_gap_from_integrity_exposes_counts_and_origin(client):
     workspace = factories.WorkspaceFactory(organization=org, title="Contrôle")
     workspace.set_destination_status("archive", Workspace.Status.SUCCESS)
     workspace.save()
-    _run(
+    extra_task(
         workspace,
         "gap-1",
         check_passed=False,
@@ -300,14 +324,14 @@ def test_gap_from_integrity_exposes_counts_and_origin(client):
 
 
 @reporting
-def test_file_counts_coerce_report_strings_to_integers(client):
+def test_file_counts_coerce_report_strings_to_integers(client, extra_task):
     """A count stored as a JSON string becomes an integer. No report stays null."""
     user = factories.UserFactory()
     client.force_login(user)
     org = factories.OrganizationFactory()
     org.admins.add(user)
     counted = factories.WorkspaceFactory(organization=org, title="Compté")
-    _run(
+    extra_task(
         counted,
         "counts-1",
         report={
@@ -406,7 +430,7 @@ def test_connected_count_matches_a_linked_user(client):
 
 
 @reporting
-def test_queue_follows_the_latest_task(client):
+def test_queue_follows_the_latest_task(client, extra_task):
     """A pending space is running only once its latest task has started."""
     user = factories.UserFactory()
     client.force_login(user)
@@ -415,11 +439,11 @@ def test_queue_follows_the_latest_task(client):
     running = factories.WorkspaceFactory(organization=org, title="Running")
     running.set_destination_status("drive", Workspace.Status.PENDING)
     running.save()
-    _run(running, "run", status="STARTED")
+    extra_task(running, "run", status="STARTED")
     queued = factories.WorkspaceFactory(organization=org, title="Queued")
     queued.set_destination_status("drive", Workspace.Status.PENDING)
     queued.save()
-    _run(queued, "wait", status="PENDING")
+    extra_task(queued, "wait", status="PENDING")
 
     rows = {
         row["title"]: row
@@ -433,14 +457,14 @@ def test_queue_follows_the_latest_task(client):
 
 
 @reporting
-def test_origin_admin_matches_nothing(client):
+def test_origin_admin_matches_nothing(client, extra_task):
     """Administrator launches are not recorded yet."""
     user = factories.UserFactory()
     client.force_login(user)
     org = factories.OrganizationFactory()
     org.admins.add(user)
     workspace = factories.WorkspaceFactory(organization=org)
-    _run(workspace, "by-manager")
+    extra_task(workspace, "by-manager")
 
     admin = client.get(
         WORKSPACES, {"organization": org.source_id, "origin": "admin"}
@@ -454,20 +478,61 @@ def test_origin_admin_matches_nothing(client):
 
 
 @reporting
-def test_locked_filter_is_empty(client):
-    """Resana locks are not stored, so the locked filter stays empty."""
+def test_locked_filter_uses_source_lock(client):
+    """A workspace locked on the source is listed as LOCKED."""
     user = factories.UserFactory()
     client.force_login(user)
     org = factories.OrganizationFactory()
     org.admins.add(user)
-    factories.WorkspaceFactory(organization=org)
+    factories.WorkspaceFactory(organization=org, title="Open")
+    factories.WorkspaceFactory(organization=org, title="Frozen", is_source_locked=True)
 
     body = client.get(
         WORKSPACES, {"organization": org.source_id, "status": "LOCKED"}
     ).json()
 
-    assert body["count"] == 0
-    assert body["eligible_count"] == 0
+    assert body["count"] == 1
+    assert body["results"][0]["title"] == "Frozen"
+    assert body["results"][0]["status"] == "LOCKED"
+    assert body["eligible_count"] == 1
+
+
+@reporting
+def test_locked_none_is_not_counted_as_not_migrated(client):
+    """A frozen workspace that has not started is LOCKED, not not-migrated.
+
+    FAILURE still wins over the lock, so a failed frozen workspace stays
+    launchable. The default list excludes the LOCKED row from eligible_count.
+    """
+    user = factories.UserFactory()
+    client.force_login(user)
+    org = factories.OrganizationFactory()
+    org.admins.add(user)
+    factories.WorkspaceFactory(organization=org, title="Open")
+    factories.WorkspaceFactory(organization=org, title="Frozen", is_source_locked=True)
+    failed = factories.WorkspaceFactory(
+        organization=org, title="Failed", is_source_locked=True
+    )
+    failed.set_destination_status("drive", Workspace.Status.FAILURE)
+    failed.save()
+
+    everything = client.get(WORKSPACES, {"organization": org.source_id}).json()
+    assert everything["count"] == 3
+    assert everything["eligible_count"] == 2
+
+    not_migrated = client.get(
+        WORKSPACES, {"organization": org.source_id, "status": "not_migrated"}
+    ).json()
+    assert not_migrated["count"] == 2
+    assert {row["title"] for row in not_migrated["results"]} == {"Open", "Failed"}
+    assert not_migrated["eligible_count"] == 2
+
+    locked = client.get(
+        WORKSPACES, {"organization": org.source_id, "status": "LOCKED"}
+    ).json()
+    assert locked["count"] == 1
+    assert locked["results"][0]["title"] == "Frozen"
+    assert locked["eligible_count"] == 1
 
 
 @reporting
@@ -518,9 +583,9 @@ def test_synchronize_anonymous(client):
     assert response.status_code == 401
 
 
+@pytest.mark.usefixtures("disable_admin_reporting")
 def test_synchronize_flag_off(client):
     """An inactive flag refuses the route."""
-    _flag(False)
     user = factories.UserFactory()
     client.force_login(user)
     organization = factories.OrganizationFactory(source_id="12")
@@ -554,33 +619,34 @@ def test_synchronize_refuses_an_organization_the_user_does_not_administer(client
         }
     }
 )
-def test_synchronize_enqueues_the_workspace_task_once(client):
+def test_synchronize_enqueues_the_workspace_task_once(client, monkeypatch):
     """A second post while the lock is held returns the same task and enqueues nothing."""
     user = factories.UserFactory()
     client.force_login(user)
     organization = factories.OrganizationFactory(source_id="12")
     organization.admins.add(user)
-    with patch(
-        "core.api.views.admin_reporting.sync_organization_workspaces.apply_async"
-    ) as mock_async:
-        first = client.post(SYNCHRONIZE.format(source_id="12"))
-        second = client.post(SYNCHRONIZE.format(source_id="12"))
+    calls = []
+
+    def fake_apply_async(*args, **kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(
+        "core.api.views.admin_reporting.sync_organization_workspaces.apply_async",
+        fake_apply_async,
+    )
+    first = client.post(SYNCHRONIZE.format(source_id="12"))
+    second = client.post(SYNCHRONIZE.format(source_id="12"))
 
     assert first.status_code == 202
     assert second.status_code == 202
     assert first.json()["task_id"] == second.json()["task_id"]
-    mock_async.assert_called_once_with(
-        args=[str(user.id), "12"],
-        task_id=first.json()["task_id"],
-    )
-
-
-def _managers_path(workspace_id):
-    return f"/api/v1.0/admin/workspaces/{workspace_id}/managers"
+    assert len(calls) == 1
+    assert calls[0]["args"] == [str(user.id), "12"]
+    assert calls[0]["task_id"] == first.json()["task_id"]
 
 
 @reporting
-def test_managers_lists_members_and_marks_connected_ones(client):
+def test_managers_lists_members_and_marks_connected_ones(client, managers_url):
     """Connected managers come first and include last_login."""
     user = factories.UserFactory()
     client.force_login(user)
@@ -607,7 +673,7 @@ def test_managers_lists_members_and_marks_connected_ones(client):
     )
     manager.workspaces.add(workspace)
 
-    response = client.get(_managers_path(workspace.id))
+    response = client.get(managers_url(workspace))
 
     assert response.status_code == 200
     body = response.json()
@@ -621,7 +687,8 @@ def test_managers_lists_members_and_marks_connected_ones(client):
 
 
 @reporting
-def test_managers_rejects_a_foreign_workspace(client):
+def test_managers_rejects_a_foreign_workspace(client, managers_url):
+    """A workspace from another organization is hidden from this admin."""
     user = factories.UserFactory()
     client.force_login(user)
     org = factories.OrganizationFactory()
@@ -629,15 +696,16 @@ def test_managers_rejects_a_foreign_workspace(client):
     foreign = factories.OrganizationFactory()
     workspace = factories.WorkspaceFactory(organization=foreign)
 
-    response = client.get(_managers_path(workspace.id))
+    response = client.get(managers_url(workspace))
 
     assert response.status_code == 403
     assert response.json()["error_name"] == "NotOrganizationAdmin"
 
 
-def test_managers_anonymous(client):
+def test_managers_anonymous(client, managers_url):
+    """Anonymous users cannot open the managers modal."""
     workspace = factories.WorkspaceFactory()
-    response = client.get(_managers_path(workspace.id))
+    response = client.get(managers_url(workspace))
     assert response.status_code == 401
 
 
@@ -681,6 +749,32 @@ def test_stats_count_the_whole_organization(client):
     assert body["connected"] == 0
 
 
+@reporting
+def test_stats_count_locked_workspaces(client):
+    """The locked tile counts workspaces shown as LOCKED.
+
+    A finished migration that is still frozen stays out of that tile and out
+    of not_migrated. An unmigrated frozen workspace is locked, not not-migrated.
+    """
+    user = factories.UserFactory()
+    client.force_login(user)
+    organization = factories.OrganizationFactory(source_id="org")
+    organization.admins.add(user)
+    factories.WorkspaceFactory(organization=organization)
+    factories.WorkspaceFactory(organization=organization, is_source_locked=True)
+    done = factories.WorkspaceFactory(
+        organization=organization, title="Done", is_source_locked=True
+    )
+    done.set_destination_status("drive", Workspace.Status.SUCCESS)
+    done.save()
+
+    body = client.get(STATS, {"organization": "org"}).json()
+
+    assert body["resana"] == 3
+    assert body["locked"] == 1
+    assert body["not_migrated"] == 1
+
+
 def test_stats_use_one_query(django_assert_num_queries):
     """The tile counts share a single aggregate."""
     organization = factories.OrganizationFactory()
@@ -692,5 +786,82 @@ def test_stats_use_one_query(django_assert_num_queries):
 
 
 def test_stats_anonymous(client):
+    """Anonymous users cannot read organization stats."""
     response = client.get(STATS, {"organization": "org"})
     assert response.status_code == 401
+
+
+def test_admin_sql_counts_search_and_file_counts(extra_task, django_assert_num_queries):
+    """RawSQL members, search and file counts match the JSON stored on workspaces."""
+    organization = factories.OrganizationFactory()
+    linked = factories.WorkspaceFactory(
+        organization=organization,
+        title="Lié",
+        members=[
+            {
+                "name": "Martin",
+                "firstName": "Claire",
+                "email": "claire@example.com",
+            },
+            {
+                "name": "Martin",
+                "firstName": "Claire",
+                "email": "claire@example.com",
+            },
+            {"name": "Roux", "firstName": "Paul", "email": ""},
+            {"name": "Sans", "firstName": "Mail"},
+        ],
+    )
+    manager = factories.UserFactory(email="claire@example.com")
+    manager.workspaces.add(linked)
+    broken = factories.WorkspaceFactory(
+        organization=organization,
+        title="Cassé",
+        members={"not": "an array"},
+    )
+    extra_task(
+        broken,
+        "counts-1",
+        report={"summary": {"source_files_count": "12"}, "files": []},
+    )
+    factories.WorkspaceFactory(
+        organization=organization,
+        title="Comité été",
+        members=[],
+    )
+    factories.WorkspaceFactory(
+        organization=organization,
+        title="Gelé",
+        is_source_locked=True,
+        members=[],
+    )
+
+    with django_assert_num_queries(4):
+        rows = {
+            row.title: row
+            for row in annotate_admin_workspaces(
+                Workspace.objects.filter(organization=organization)
+            )
+        }
+        assert rows["Lié"].managers_count == 4
+        assert rows["Lié"].connected_count == 1
+        assert rows["Cassé"].managers_count == 0
+        assert rows["Cassé"].connected_count == 0
+        assert rows["Cassé"].source_files_count == 12
+        assert rows["Comité été"].source_files_count is None
+
+        stats = organization_stats(organization)
+        assert stats["connected"] == 1
+        assert stats["locked"] == 1
+
+        by_title = list(
+            admin_workspaces(organization, validate_list_params({"search": "ete"}))
+        )
+        by_name = list(
+            admin_workspaces(
+                organization, validate_list_params({"search": "Claire Martin"})
+            )
+        )
+
+    assert [workspace.title for workspace in by_title] == ["Comité été"]
+    assert [workspace.title for workspace in by_name] == ["Lié"]

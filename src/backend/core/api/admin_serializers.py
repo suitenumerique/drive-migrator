@@ -98,12 +98,15 @@ class AdminManagersSerializer(serializers.Serializer):  # pylint: disable=abstra
         return self._rows
 
     def get_connected_count(self, workspace):
+        """How many members have a user account linked to this workspace."""
         return sum(1 for row in self._cached_rows(workspace) if row["connected"])
 
     def get_managers_count(self, workspace):
+        """How many members the source listed on this workspace."""
         return len(self._cached_rows(workspace))
 
     def get_results(self, workspace):
+        """Member rows for the managers modal, connected ones first."""
         return AdminManagerSerializer(self._cached_rows(workspace), many=True).data
 
 
@@ -144,6 +147,7 @@ class AdminContextSerializer(serializers.Serializer):  # pylint: disable=abstrac
     organizations = AdminOrganizationSerializer(many=True)
 
     def to_representation(self, instance):
+        """Build the context payload from the signed-in user."""
         organizations = instance.administered_organizations.order_by(
             "name", "source_id"
         )
@@ -166,4 +170,5 @@ class AdminSynchronizeSerializer(serializers.Serializer):  # pylint: disable=abs
     task_id = serializers.CharField()
 
     def to_representation(self, instance):
+        """Wrap the Celery task id in the contract field."""
         return {"task_id": self.fields["task_id"].to_representation(instance)}
