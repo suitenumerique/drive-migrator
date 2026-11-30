@@ -36,3 +36,25 @@ class WorkspaceFactory(factory.django.DjangoModelFactory):
     title = factory.Faker("bs")
     source_id = factory.Faker("uuid4")
     source_type = "osmose"
+
+
+class TokenFactory(factory.django.DjangoModelFactory):
+    """A stored credential. Values stand for encrypt_token ciphertext."""
+
+    class Meta:
+        model = models.Token
+
+    user = factory.SubFactory(UserFactory)
+    backend = "drive"
+    access_token = factory.Sequence(lambda n: f"enc-access-{n}")
+    refresh_token = factory.Sequence(lambda n: f"enc-refresh-{n}")
+
+
+class MigrationRunFactory(factory.django.DjangoModelFactory):
+    """A migration run, PENDING unless a status is given."""
+
+    class Meta:
+        model = models.MigrationRun
+
+    workspace = factory.SubFactory(WorkspaceFactory)
+    user = factory.SubFactory(UserFactory)
