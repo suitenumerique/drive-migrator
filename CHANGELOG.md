@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Changed
+
+- Document Resana portal downloads and workspace exploration
+
 ### Fixed
 
 - Log Resana files whose folder matches no GED folder
