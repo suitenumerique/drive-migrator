@@ -9,6 +9,7 @@ from rest_framework.routers import DefaultRouter
 from core.api import viewsets
 from core.api.views.admin_reporting import (
     AdminContextAPIView,
+    AdminOrganizationsSynchronizeAPIView,
     AdminOrganizationSynchronizeAPIView,
     AdminStatsAPIView,
     AdminWorkspaceManagersAPIView,
@@ -59,6 +60,10 @@ urlpatterns = [
                 path(
                     "admin/workspaces/<uuid:workspace_id>/managers",
                     AdminWorkspaceManagersAPIView.as_view(),
+                ),
+                path(
+                    "admin/organizations/synchronize",
+                    AdminOrganizationsSynchronizeAPIView.as_view(),
                 ),
                 path(
                     "admin/organizations/<str:source_id>/synchronize",

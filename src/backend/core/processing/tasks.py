@@ -289,13 +289,6 @@ def _export_workspace(workspace, user, folder, source_backend, integrity_tracker
 
 
 @app.task
-def sync_administered_organizations(user_id):
-    """Refresh the organizations this user administers on the configured source."""
-    user = User.objects.get(id=user_id)
-    SourceManager().sync_administered_organizations(user)
-
-
-@app.task
 def sync_organization_workspaces(user_id, source_id):
     """Refresh the shared workspaces of one organization on the configured source."""
     user = User.objects.get(id=user_id)

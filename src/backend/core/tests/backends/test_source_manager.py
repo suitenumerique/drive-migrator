@@ -139,7 +139,7 @@ class _AdminOrgSource(AbstractSourceBackend):
     label = "Fake"
 
     def get_workspaces(self, user):
-        return []
+        return [SourceWorkspace(id="ws-1", title="Espace")]
 
     def get_workspace_structure(self, workspace):
         return SourceFolder(name="root")
@@ -155,6 +155,34 @@ class _AdminOrgSource(AbstractSourceBackend):
 
 
 ADMIN_ORG_SOURCE_PATH = f"{_AdminOrgSource.__module__}._AdminOrgSource"
+
+
+@pytest.mark.django_db
+@override_settings(SOURCE_BACKEND=ADMIN_ORG_SOURCE_PATH)
+def test_synchronize_leaves_admin_links_until_organizations_are_synced():
+    """synchronize() stores workspaces and leaves admin links unchanged.
+
+    sync_administered_organizations() updates those links on its own.
+    """
+    user = UserFactory()
+    stale = OrganizationFactory(source_id="gone")
+    stale.admins.add(user)
+    manager = SourceManager()
+
+    manager.synchronize(user)
+
+    assert user.workspaces.filter(source_id="ws-1").exists()
+    assert list(user.administered_organizations.values_list("source_id", flat=True)) == [
+        "gone"
+    ]
+
+    manager.sync_administered_organizations(user)
+
+    assert set(user.administered_organizations.values_list("source_id", flat=True)) == {
+        "org-a",
+        "org-b",
+    }
+    assert user not in stale.admins.all()
 
 
 @pytest.mark.django_db

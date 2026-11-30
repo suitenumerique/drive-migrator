@@ -1,5 +1,6 @@
 """Organization admin reporting: context and workspace list."""
 
+from requests.exceptions import RequestException
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.status import HTTP_202_ACCEPTED
@@ -17,12 +18,16 @@ from core.api import APIException
 from core.api.admin_serializers import (
     AdminContextSerializer,
     AdminManagersSerializer,
+    AdminOrganizationSerializer,
     AdminStatsSerializer,
     AdminSynchronizeSerializer,
     AdminWorkspaceSerializer,
 )
 from core.api.permissions import AdminReportingEnabled
 from core.backends.organization_sync import claim_organization_sync
+from core.backends.source import SourceManager
+from core.retrying_session import limited_retries
+from core.sources.resana.token_manager import ResanaTokenExpired
 from core.models import Workspace
 from core.processing.tasks import sync_organization_workspaces
 
@@ -108,6 +113,28 @@ class AdminWorkspaceManagersAPIView(APIView):
             raise APIException("NotOrganizationAdmin") from exc
         ensure_workspace_admin(request.user, workspace)
         return Response(AdminManagersSerializer(workspace).data)
+
+
+class AdminOrganizationsSynchronizeAPIView(APIView):
+    """Refresh the organizations the signed-in user administers, in this request."""
+
+    permission_classes = [AdminReportingEnabled]
+
+    def post(self, request):
+        """Refresh administered organizations and return the stored list."""
+        try:
+            # Runs inside the web request: retrying a hanging source would
+            # outlast the server's timeout, so each API call is tried once.
+            with limited_retries(max_attempts=1):
+                SourceManager().sync_administered_organizations(request.user)
+        except ResanaTokenExpired as exc:
+            raise APIException("ResanaTokenRequired") from exc
+        except RequestException as exc:
+            raise APIException("SourceUnavailable") from exc
+        organizations = request.user.administered_organizations.order_by(
+            "name", "source_id"
+        )
+        return Response(AdminOrganizationSerializer(organizations, many=True).data)
 
 
 class AdminOrganizationSynchronizeAPIView(APIView):

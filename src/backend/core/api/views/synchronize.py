@@ -19,7 +19,7 @@ class SynchronizeAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        """Synchronize the user's workspaces with the configured source backend."""
+        """Synchronize the workspaces the user can migrate."""
         if is_feature(FeatureFlag.Name.READ_ONLY_MODE):
             return Response({"message": "Read only mode is enabled."})
         manager = SourceManager()

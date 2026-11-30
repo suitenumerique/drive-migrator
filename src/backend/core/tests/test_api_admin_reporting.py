@@ -4,6 +4,7 @@ from django.test import override_settings
 from django.utils import timezone
 
 import pytest
+import requests
 from django_celery_results.models import TaskResult
 
 from core import factories
@@ -575,6 +576,7 @@ def test_workspaces_ordered_by_title_by_default(client):
 
 
 SYNCHRONIZE = "/api/v1.0/admin/organizations/{source_id}/synchronize"
+ORGANIZATIONS_SYNCHRONIZE = "/api/v1.0/admin/organizations/synchronize"
 
 
 def test_synchronize_anonymous(client):
@@ -643,6 +645,105 @@ def test_synchronize_enqueues_the_workspace_task_once(client, monkeypatch):
     assert len(calls) == 1
     assert calls[0]["args"] == [str(user.id), "12"]
     assert calls[0]["task_id"] == first.json()["task_id"]
+
+
+def test_organizations_synchronize_anonymous(client):
+    """Anonymous users are refused before the flag is considered."""
+    response = client.post(ORGANIZATIONS_SYNCHRONIZE)
+    assert response.status_code == 401
+
+
+@pytest.mark.usefixtures("disable_admin_reporting")
+def test_organizations_synchronize_flag_off(client):
+    """An inactive flag refuses the membership refresh."""
+    client.force_login(factories.UserFactory())
+    response = client.post(ORGANIZATIONS_SYNCHRONIZE)
+    assert response.status_code == 403
+    assert response.json()["error_name"] == "FeatureNotEnabled"
+
+
+@reporting
+def test_organizations_synchronize_returns_an_empty_list(client, monkeypatch):
+    """A user who administers nothing gets 200 and an empty list."""
+    user = factories.UserFactory()
+    client.force_login(user)
+    calls = []
+
+    def fake_sync(_self, synced_user):
+        calls.append(synced_user.pk)
+
+    monkeypatch.setattr(
+        "core.api.views.admin_reporting.SourceManager.sync_administered_organizations",
+        fake_sync,
+    )
+    response = client.post(ORGANIZATIONS_SYNCHRONIZE)
+
+    assert response.status_code == 200
+    assert response.json() == []
+    assert calls == [user.pk]
+
+
+@reporting
+def test_organizations_synchronize_refreshes_links(client, monkeypatch):
+    """The post replaces admin links and returns them ordered by name."""
+    user = factories.UserFactory()
+    client.force_login(user)
+    stale = factories.OrganizationFactory(source_id="gone", name="Gone")
+    stale.admins.add(user)
+    kept = factories.OrganizationFactory(source_id="org-b", name="Beta")
+    earlier = factories.OrganizationFactory(source_id="org-a", name="Alpha")
+
+    def fake_sync(_self, synced_user):
+        stale.admins.remove(synced_user)
+        kept.admins.add(synced_user)
+        earlier.admins.add(synced_user)
+
+    monkeypatch.setattr(
+        "core.api.views.admin_reporting.SourceManager.sync_administered_organizations",
+        fake_sync,
+    )
+    response = client.post(ORGANIZATIONS_SYNCHRONIZE)
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"id": "org-a", "name": "Alpha", "last_sync": None},
+        {"id": "org-b", "name": "Beta", "last_sync": None},
+    ]
+    assert user not in stale.admins.all()
+
+
+@reporting
+def test_organizations_synchronize_reports_an_expired_resana_token(client, monkeypatch):
+    """An expired source token is ResanaTokenRequired."""
+    client.force_login(factories.UserFactory())
+
+    def expired(*_args, **_kwargs):
+        raise ResanaTokenExpired()
+
+    monkeypatch.setattr(
+        "core.api.views.admin_reporting.SourceManager.sync_administered_organizations",
+        expired,
+    )
+    response = client.post(ORGANIZATIONS_SYNCHRONIZE)
+    assert response.status_code == 403
+    assert response.json()["error_name"] == "ResanaTokenRequired"
+
+
+@reporting
+def test_organizations_synchronize_reports_an_unreachable_source(client, monkeypatch):
+    """A source that cannot be reached is SourceUnavailable."""
+    client.force_login(factories.UserFactory())
+
+    def unreachable(*_args, **_kwargs):
+        raise requests.ConnectionError()
+
+    monkeypatch.setattr(
+        "core.api.views.admin_reporting.SourceManager.sync_administered_organizations",
+        unreachable,
+    )
+    response = client.post(ORGANIZATIONS_SYNCHRONIZE)
+    assert response.status_code == 403
+    assert response.json()["error_name"] == "SourceUnavailable"
 
 
 @reporting

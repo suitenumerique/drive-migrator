@@ -15,7 +15,6 @@ from rest_framework.views import APIView
 
 from core.api.permissions import IsAuthenticated
 from core.encryption import decrypt_token, encrypt_token
-from core.processing.tasks import sync_administered_organizations
 from core.sources.resana.migrator_auth import (
     AuthorizeParams,
     bridge_session_url,
@@ -138,6 +137,7 @@ class ResanaAuthCallbackView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        """Exchange the authorization code and redirect. Nothing is synced here."""
         if request.query_params.get("error"):
             return _failure_redirect(request.query_params["error"])
 
@@ -156,7 +156,6 @@ class ResanaAuthCallbackView(APIView):
         except _AuthExchangeFailed as exc:
             return _failure_redirect(exc.error_code)
 
-        sync_administered_organizations.delay(str(request.user.id))
         return HttpResponseRedirect(settings.RESANA_MIGRATOR_REDIRECT_URL_SUCCESS)
 
 
