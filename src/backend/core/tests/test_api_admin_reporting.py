@@ -1,6 +1,5 @@
 """Tests for the organization admin reporting API."""
 
-from django.test import override_settings
 from django.utils import timezone
 
 import pytest
@@ -15,6 +14,7 @@ from core.admin_reporting import (
     validate_list_params,
 )
 from core.models import ExtraTaskInfo, FeatureFlag, Workspace
+from core.sources.resana.token_manager import ResanaTokenExpired
 
 pytestmark = pytest.mark.django_db
 
@@ -613,38 +613,69 @@ def test_synchronize_refuses_an_organization_the_user_does_not_administer(client
 
 
 @reporting
-@override_settings(
-    CACHES={
-        "default": {
-            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
-            "LOCATION": "admin-org-sync",
-        }
-    }
-)
-def test_synchronize_enqueues_the_workspace_task_once(client, monkeypatch):
-    """A second post while the lock is held returns the same task and enqueues nothing."""
+def test_synchronize_refreshes_workspaces_and_returns_last_sync(client, monkeypatch):
+    """The post calls the source in the request and returns the new last_sync."""
     user = factories.UserFactory()
     client.force_login(user)
     organization = factories.OrganizationFactory(source_id="12")
     organization.admins.add(user)
     calls = []
 
-    def fake_apply_async(*args, **kwargs):
-        calls.append(kwargs)
+    def fake_sync(_self, _user, source_id):
+        calls.append(source_id)
+        organization.last_sync = timezone.now()
+        organization.save(update_fields=["last_sync"])
 
     monkeypatch.setattr(
-        "core.api.views.admin_reporting.sync_organization_workspaces.apply_async",
-        fake_apply_async,
+        "core.api.views.admin_reporting.SourceManager.sync_organization_workspaces",
+        fake_sync,
     )
-    first = client.post(SYNCHRONIZE.format(source_id="12"))
-    second = client.post(SYNCHRONIZE.format(source_id="12"))
+    response = client.post(SYNCHRONIZE.format(source_id="12"))
 
-    assert first.status_code == 202
-    assert second.status_code == 202
-    assert first.json()["task_id"] == second.json()["task_id"]
-    assert len(calls) == 1
-    assert calls[0]["args"] == [str(user.id), "12"]
-    assert calls[0]["task_id"] == first.json()["task_id"]
+    organization.refresh_from_db()
+    assert response.status_code == 200
+    assert response.json()["last_sync"] == organization.last_sync.isoformat()
+    assert calls == ["12"]
+
+
+@reporting
+def test_synchronize_reports_an_expired_resana_token(client, monkeypatch):
+    """An expired source token is ResanaTokenRequired."""
+    user = factories.UserFactory()
+    client.force_login(user)
+    organization = factories.OrganizationFactory(source_id="12")
+    organization.admins.add(user)
+
+    def expired(*_args, **_kwargs):
+        raise ResanaTokenExpired()
+
+    monkeypatch.setattr(
+        "core.api.views.admin_reporting.SourceManager.sync_organization_workspaces",
+        expired,
+    )
+    response = client.post(SYNCHRONIZE.format(source_id="12"))
+    assert response.status_code == 403
+    assert response.json()["error_name"] == "ResanaTokenRequired"
+
+
+@reporting
+def test_synchronize_reports_an_unreachable_source(client, monkeypatch):
+    """A source that cannot be reached is SourceUnavailable."""
+    user = factories.UserFactory()
+    client.force_login(user)
+    organization = factories.OrganizationFactory(source_id="12")
+    organization.admins.add(user)
+
+    def unreachable(*_args, **_kwargs):
+        raise requests.ConnectionError()
+
+    monkeypatch.setattr(
+        "core.api.views.admin_reporting.SourceManager.sync_organization_workspaces",
+        unreachable,
+    )
+    response = client.post(SYNCHRONIZE.format(source_id="12"))
+    assert response.status_code == 403
+    assert response.json()["error_name"] == "SourceUnavailable"
 
 
 def test_organizations_synchronize_anonymous(client):

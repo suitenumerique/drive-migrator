@@ -74,8 +74,7 @@ main/
 ### `ADMIN_ORG_SYNC_TIMEOUT_SECONDS`
 
 Maximum time (seconds) the admin UI waits for a Resana organization refresh
-after **Actualiser les espaces Resana**, and the Redis lock TTL for
-`POST …/admin/organizations/{id}/synchronize`. Default: `900` (15 minutes). The
+after **Actualiser les espaces Resana**. Default: `900` (15 minutes). The
 frontend reads the same environment variable at build time via
 `next.config.js` → `env`.
 

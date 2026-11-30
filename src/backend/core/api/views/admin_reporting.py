@@ -3,7 +3,6 @@
 from requests.exceptions import RequestException
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
-from rest_framework.status import HTTP_202_ACCEPTED
 from rest_framework.views import APIView
 
 from core.admin_reporting import (
@@ -20,16 +19,13 @@ from core.api.admin_serializers import (
     AdminManagersSerializer,
     AdminOrganizationSerializer,
     AdminStatsSerializer,
-    AdminSynchronizeSerializer,
     AdminWorkspaceSerializer,
 )
 from core.api.permissions import AdminReportingEnabled
-from core.backends.organization_sync import claim_organization_sync
 from core.backends.source import SourceManager
+from core.models import Workspace
 from core.retrying_session import limited_retries
 from core.sources.resana.token_manager import ResanaTokenExpired
-from core.models import Workspace
-from core.processing.tasks import sync_organization_workspaces
 
 
 class AdminWorkspacePagination(PageNumberPagination):
@@ -138,18 +134,24 @@ class AdminOrganizationsSynchronizeAPIView(APIView):
 
 
 class AdminOrganizationSynchronizeAPIView(APIView):
-    """Enqueue a refresh of one organization's workspaces. Nothing runs inline."""
+    """Refresh one organization's workspaces from the source, in this request."""
 
     permission_classes = [AdminReportingEnabled]
 
     def post(self, request, source_id):
-        """Queue a workspace sync for one administered organization."""
+        """Refresh the workspaces of one administered organization."""
         organization = require_organization(request.user, source_id)
-        task_id, created = claim_organization_sync(organization.source_id)
-        if created:
-            sync_organization_workspaces.apply_async(
-                args=[str(request.user.id), organization.source_id],
-                task_id=task_id,
-            )
-        body = AdminSynchronizeSerializer(task_id).data
-        return Response(body, status=HTTP_202_ACCEPTED)
+        try:
+            # Runs inside the web request: retrying a hanging source would
+            # outlast the server's timeout, so each API call is tried once.
+            with limited_retries(max_attempts=1):
+                SourceManager().sync_organization_workspaces(
+                    request.user, organization.source_id
+                )
+        except ResanaTokenExpired as exc:
+            raise APIException("ResanaTokenRequired") from exc
+        except RequestException as exc:
+            raise APIException("SourceUnavailable") from exc
+        organization.refresh_from_db()
+        last_sync = organization.last_sync
+        return Response({"last_sync": last_sync.isoformat() if last_sync else None})

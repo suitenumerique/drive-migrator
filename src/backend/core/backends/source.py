@@ -9,7 +9,6 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.module_loading import import_string
 
-from core.backends.organization_sync import release_organization_sync
 from core.models import Organization, Workspace
 
 logger = logging.getLogger(__name__)
@@ -62,6 +61,8 @@ class SourceWorkspace:
     # Set when the source names the organization. Personal spaces leave it empty.
     organization_id: str | None = None
     organization_name: str = ""
+    # Portal numeric id when the source has a second namespace (Resana slug).
+    portal_id: str | None = None
 
 
 def truncate_folder_files(folder: SourceFolder, limit: int) -> bool:
@@ -233,7 +234,13 @@ class SourceManager:
             # Absent means the payload did not name an organization. Leave a
             # previous link in place: the GED list often omits the field.
             if source_ws.organization_id:
-                workspace.organization = _organization_for(source_ws)
+                workspace.organization = Organization.from_external_id(
+                    source_ws.organization_id,
+                    source_ws.organization_name,
+                    from_portal=False,
+                )
+            if source_ws.portal_id:
+                workspace.portal_id = source_ws.portal_id
             workspace.save()
             user.workspaces.add(workspace)
         # Note: workspaces that disappear from the source are NOT deleted from the DB.
@@ -264,45 +271,29 @@ class SourceManager:
         )
 
     def sync_organization_workspaces(self, user, organization_id: str) -> None:
-        """Upsert shared workspaces of one organization. Drops the sync lock when done."""
-        try:
-            backend = self.get_backend()
-            entries = backend.get_organization_workspaces(user, organization_id)
-            now = timezone.now()
-            synced = 0
-            with transaction.atomic():
-                organization = Organization.for_external_id(
-                    organization_id,
-                    "",
-                    from_portal=backend.portal_organization_ids,
-                )
-                organization.admins.add(user)
-                for source_ws in entries:
-                    if (
-                        backend.upsert_organization_workspace(organization, source_ws)
-                        is not None
-                    ):
-                        synced += 1
-                organization.last_sync = now
-                organization.save()
-            logger.info(
-                "Synced %s workspaces of organization %s for user %s",
-                synced,
+        """Upsert shared workspaces of one organization."""
+        backend = self.get_backend()
+        entries = backend.get_organization_workspaces(user, organization_id)
+        now = timezone.now()
+        synced = 0
+        with transaction.atomic():
+            organization = Organization.from_external_id(
                 organization_id,
-                user.pk,
+                "",
+                from_portal=backend.portal_organization_ids,
             )
-        finally:
-            release_organization_sync(organization_id)
-
-
-def _organization_for(source_ws: SourceWorkspace) -> Organization:
-    """Return the organization of a source workspace, creating it when missing.
-
-    Reuses a portal row when its id equals the GED id. A different GED id
-    creates its own row and leaves portal_id empty.
-    """
-    return Organization.from_external_id(
-        source_ws.organization_id,
-        source_ws.organization_name,
-        from_portal=False,
-    )
+            organization.admins.add(user)
+            for source_ws in entries:
+                if (
+                    backend.upsert_organization_workspace(organization, source_ws)
+                    is not None
+                ):
+                    synced += 1
+            organization.last_sync = now
+            organization.save()
+        logger.info(
+            "Synced %s workspaces of organization %s for user %s",
+            synced,
+            organization_id,
+            user.pk,
+        )
