@@ -16,6 +16,13 @@ the following command inside your docker container:
 
 ## [Unreleased]
 
+- Migration `0037_copy_tokens_and_migration_runs` turns every stored run into
+  a `MigrationRun`. A run still exporting while it applies would stay
+  `PENDING` for ever, and keep its workspace from being migrated again: the
+  old code finishes it on the `Workspace` only. Before `migrate`, stop the
+  workers that run exports and wait until no migration is in progress. A run
+  stuck anyway must be cleared by hand: `MigrationRun.clear()` in a Django
+  shell.
 - The admin organization refresh runs on a new Celery queue, `admin-sync`,
   consumed by the new `celeryAdminSync` worker of the Helm chart.
   `commonEnvVars` is empty in the chart, so add a `celeryAdminSync` block to

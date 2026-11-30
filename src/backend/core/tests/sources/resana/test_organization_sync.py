@@ -14,11 +14,19 @@ from core.backends.source import (
     SourceManager,
     SourceWorkspace,
 )
-from core.factories import OrganizationFactory, UserFactory, WorkspaceFactory
-from core.models import ExtraTaskInfo, Organization, Workspace
+from core.factories import (
+    MigrationRunFactory,
+    OrganizationFactory,
+    UserFactory,
+    WorkspaceFactory,
+)
+from core.models import ExtraTaskInfo, MigrationRun, Organization, Workspace
 from core.retrying_session import _max_attempts_cap, limited_retries
 from core.sources.resana.backend import ResanaSourceBackend
-from core.sources.resana.portal_workspaces import canonical_portal_workspace
+from core.sources.resana.portal_workspaces import (
+    canonical_portal_workspace,
+    merge_placeholder,
+)
 from core.sources.resana.resana_members_client import (
     ResanaMembersClient,
     ResanaPortalError,
@@ -549,6 +557,41 @@ def test_animator_sync_merges_the_placeholder_into_the_ged_row(settings):
     assert ged.organization == organization
     assert ged.members == placeholder.members
     assert run.workspace_id == ged.pk
+
+
+def test_merging_a_placeholder_keeps_its_migration_runs():
+    """The runs of the placeholder move to the GED row instead of being deleted."""
+    ged = WorkspaceFactory(source_id="02-01-abc", source_type="resana")
+    placeholder = WorkspaceFactory(source_id="portal:4521", source_type="resana")
+    run = MigrationRunFactory(workspace=placeholder, status=MigrationRun.Status.SUCCESS)
+    task = _run(placeholder, "task-placeholder")
+    task.migration_run = run
+    task.save()
+
+    merge_placeholder(placeholder, ged)
+
+    run.refresh_from_db()
+    task.refresh_from_db()
+    assert run.workspace == ged
+    assert task.migration_run == run
+    assert ged.current_migration_run() == run
+
+
+def test_merging_a_placeholder_clears_its_run_beside_one_in_progress():
+    """A space has a single run in progress: the GED row keeps its own."""
+    ged = WorkspaceFactory(source_id="02-01-abc", source_type="resana")
+    placeholder = WorkspaceFactory(source_id="portal:4521", source_type="resana")
+    kept = MigrationRunFactory(workspace=ged, status=MigrationRun.Status.PENDING)
+    cleared = MigrationRunFactory(
+        workspace=placeholder, status=MigrationRun.Status.PROCESSING
+    )
+
+    merge_placeholder(placeholder, ged)
+
+    cleared.refresh_from_db()
+    assert cleared.workspace == ged
+    assert cleared.status == MigrationRun.Status.CLEARED
+    assert ged.current_migration_run() == kept
 
 
 def test_portal_sync_keeps_a_migrated_row_whose_portal_id_moved(settings):

@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- ✨(backend) add the Token and MigrationRun models
+
 ## [v0.18.0] - 2026-12-16
 
 ### Added

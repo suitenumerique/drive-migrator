@@ -10,12 +10,15 @@ import logging
 from collections import Counter
 
 from django.db import DatabaseError, connection, transaction
+from django.utils import timezone
 
 import requests
+import structlog
 
-from core.models import ExtraTaskInfo, Workspace
+from core.models import ExtraTaskInfo, MigrationRun, Workspace
 
 logger = logging.getLogger(__name__)
+struct_logger = structlog.get_logger(__name__)
 
 PORTAL_SOURCE_PREFIX = "portal:"
 
@@ -48,13 +51,28 @@ def merge_placeholder(placeholder: Workspace, canonical: Workspace) -> None:
     """Move what a placeholder holds onto `canonical`, then delete it.
 
     Runs, user links, the organization, members and the lock are kept.
-    ExtraTaskInfo cascades on delete, so the runs must move first or the
-    migration history of the space is lost.
+    ExtraTaskInfo and MigrationRun cascade on delete, so the runs must move
+    first or the migration history of the space is lost. A space has a single
+    run in progress: when both have one, the placeholder's is cleared.
 
     The placeholder is deleted before the caller saves `canonical`: it
     frees the unique portal_id that `canonical` takes next.
     """
     ExtraTaskInfo.objects.filter(workspace=placeholder).update(workspace=canonical)
+    if MigrationRun.objects.in_progress().filter(workspace=canonical).exists():
+        cleared = (
+            MigrationRun.objects.in_progress()
+            .filter(workspace=placeholder)
+            .update(status=MigrationRun.Status.CLEARED, updated_at=timezone.now())
+        )
+        if cleared:
+            # The canonical row keeps its own run in progress.
+            struct_logger.warning(
+                "placeholder_run_cleared",
+                placeholder_id=str(placeholder.pk),
+                canonical_id=str(canonical.pk),
+            )
+    MigrationRun.objects.filter(workspace=placeholder).update(workspace=canonical)
     canonical.user_set.add(*placeholder.user_set.all())
     if canonical.organization_id is None:
         canonical.organization_id = placeholder.organization_id

@@ -193,6 +193,8 @@ class ExtraTaskInfoAdminInline(admin.TabularInline):
     exclude = ["integrity_report"]
     readonly_fields = [
         "task_result",
+        # Set by the code: a select would load every run.
+        "migration_run",
         "get_task",
         "get_task_status",
         "get_task_date_created",
@@ -405,6 +407,8 @@ class ExtraTaskInfoAdmin(admin.ModelAdmin):
     readonly_fields = [
         "has_integrity_check_passed",
         "request_id",
+        # Set by the code: a select would load every run.
+        "migration_run",
         "get_integrity_summary",
         "get_integrity_files",
     ]
