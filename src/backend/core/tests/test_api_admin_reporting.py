@@ -537,6 +537,23 @@ def test_locked_none_is_not_counted_as_not_migrated(client):
 
 
 @reporting
+def test_none_filter_leaves_out_rows_shown_as_locked(client):
+    """status=NONE returns only rows the list displays as NONE."""
+    user = factories.UserFactory()
+    client.force_login(user)
+    org = factories.OrganizationFactory()
+    org.admins.add(user)
+    factories.WorkspaceFactory(organization=org, title="Open")
+    factories.WorkspaceFactory(organization=org, title="Frozen", is_source_locked=True)
+
+    body = client.get(WORKSPACES, {"organization": org.source_id, "status": "NONE"}).json()
+
+    assert body["count"] == 1
+    assert [row["status"] for row in body["results"]] == ["NONE"]
+    assert body["results"][0]["title"] == "Open"
+
+
+@reporting
 def test_target_uses_the_destination_that_matches_the_status(client):
     """When both destinations are set, the one carrying the aggregate status wins."""
     user = factories.UserFactory()

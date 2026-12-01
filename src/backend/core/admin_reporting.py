@@ -230,6 +230,11 @@ def _apply_filters(queryset, params: dict):
     match params["status"]:
         case "LOCKED":
             queryset = queryset.filter(_displayed_locked_q())
+        case "NONE":
+            # A NONE row frozen on the source is displayed as LOCKED.
+            queryset = queryset.filter(
+                Q(status=Workspace.Status.NONE) & ~_displayed_locked_q()
+            )
         case "not_migrated":
             queryset = queryset.filter(_not_migrated_q())
         case "migrated":
