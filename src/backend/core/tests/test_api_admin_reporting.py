@@ -547,7 +547,9 @@ def test_none_filter_leaves_out_rows_shown_as_locked(client):
     factories.WorkspaceFactory(organization=org, title="Open")
     factories.WorkspaceFactory(organization=org, title="Frozen", is_source_locked=True)
 
-    body = client.get(WORKSPACES, {"organization": org.source_id, "status": "NONE"}).json()
+    body = client.get(
+        WORKSPACES, {"organization": org.source_id, "status": "NONE"}
+    ).json()
 
     assert body["count"] == 1
     assert [row["status"] for row in body["results"]] == ["NONE"]

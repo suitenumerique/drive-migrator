@@ -15,7 +15,7 @@ PYTHONPATH=/app
 
 # impress settings
 
-# Admin Resana refresh: UI poll timeout and org sync lock TTL (seconds).
+# Admin Resana refresh: how long the admin UI waits for it (seconds).
 ADMIN_ORG_SYNC_TIMEOUT_SECONDS=900
 
 # Migration source/destination

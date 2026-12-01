@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+from django_celery_results.models import TaskResult
 
 from core.backends.source import (
     AbstractSourceBackend,
@@ -12,7 +13,8 @@ from core.backends.source import (
     SourceWorkspace,
 )
 from core.factories import OrganizationFactory, UserFactory, WorkspaceFactory
-from core.models import Organization, Workspace
+from core.models import ExtraTaskInfo, Organization, Workspace
+from core.retrying_session import _max_attempts_cap, limited_retries
 from core.sources.resana.backend import ResanaSourceBackend
 from core.sources.resana.resana_members_client import (
     ResanaMembersClient,
@@ -445,3 +447,156 @@ def test_ged_creates_a_row_when_its_id_differs(settings):
     created = Organization.objects.get(source_id="03-01-abc")
     assert created.portal_id is None
     assert created.name == "Mairie"
+
+
+class _ResanaListing(ResanaSourceBackend):
+    """Resana reconciliation with a fixed GED listing, no HTTP call."""
+
+    listing: list[SourceWorkspace] = []
+
+    def get_workspaces(self, user):
+        return list(self.listing)
+
+
+RESANA_LISTING_PATH = f"{_ResanaListing.__module__}._ResanaListing"
+
+
+def _run(workspace, task_id):
+    return ExtraTaskInfo.objects.create(
+        task_result=TaskResult.objects.create(task_id=task_id),
+        workspace=workspace,
+    )
+
+
+def test_animator_sync_adopts_the_placeholder_of_an_org_sync(settings):
+    """The GED row takes over the placeholder instead of colliding on portal_id."""
+    settings.SOURCE_BACKEND = RESANA_LISTING_PATH
+    organization = OrganizationFactory(source_id="12", portal_id="12")
+    members = [{"name": "Dupont", "firstName": "Anne", "email": "anne@example.com"}]
+    placeholder = WorkspaceFactory(
+        source_id="portal:4521",
+        portal_id="4521",
+        source_type="resana",
+        title="Shared",
+        organization=organization,
+        members=members,
+        is_source_locked=True,
+    )
+    _ResanaListing.listing = [
+        SourceWorkspace(id="02-01-abc", title="Shared", portal_id="4521")
+    ]
+    user = UserFactory()
+
+    SourceManager().synchronize(user)
+
+    workspace = Workspace.objects.get(portal_id="4521")
+    assert workspace.pk == placeholder.pk
+    assert workspace.source_id == "02-01-abc"
+    assert workspace.organization == organization
+    assert workspace.members == members
+    assert workspace.is_source_locked is True
+    assert list(user.workspaces.all()) == [workspace]
+    assert Workspace.objects.count() == 1
+
+
+def test_animator_sync_merges_the_placeholder_into_the_ged_row(settings):
+    """A GED row stored before the org sync absorbs the placeholder."""
+    settings.SOURCE_BACKEND = RESANA_LISTING_PATH
+    organization = OrganizationFactory(source_id="12", portal_id="12")
+    ged = WorkspaceFactory(source_id="02-01-abc", source_type="resana")
+    placeholder = WorkspaceFactory(
+        source_id="portal:4521",
+        portal_id="4521",
+        source_type="resana",
+        organization=organization,
+        members=[{"name": "Dupont", "firstName": "", "email": "d@example.com"}],
+    )
+    run = _run(placeholder, "task-placeholder")
+    _ResanaListing.listing = [
+        SourceWorkspace(id="02-01-abc", title="Shared", portal_id="4521")
+    ]
+
+    SourceManager().synchronize(UserFactory())
+
+    ged.refresh_from_db()
+    run.refresh_from_db()
+    assert not Workspace.objects.filter(pk=placeholder.pk).exists()
+    assert ged.portal_id == "4521"
+    assert ged.organization == organization
+    assert ged.members == placeholder.members
+    assert run.workspace_id == ged.pk
+
+
+def test_portal_sync_keeps_a_migrated_row_whose_portal_id_moved(settings):
+    """A real GED row is never deleted: only its stale portal id is cleared."""
+    settings.RESANA_WEB_ENDPOINT = "https://resana.example"
+    settings.SOURCE_BACKEND = RESANA_BACKEND
+    old = WorkspaceFactory(
+        source_id="02-01-old",
+        portal_id="4521",
+        source_type="resana",
+        status=Workspace.Status.SUCCESS,
+    )
+    run = _run(old, "task-old")
+
+    with patch("core.sources.resana.backend.ResanaTokenManager"), patch(
+        "core.sources.resana.backend.ResanaMembersClient"
+    ) as members:
+        members.return_value.get_organization_workspaces.return_value = [
+            {"id": "4521", "nom": "Shared"},
+        ]
+        members.return_value.get_workspaces.return_value = [
+            {"slug": "4521", "name": "Shared", "uuid": "02-01-new"},
+        ]
+        members.return_value.get_locked_workspaces.return_value = []
+        members.return_value.list_workspace_members.return_value = []
+        SourceManager().sync_organization_workspaces(UserFactory(), "12")
+
+    old.refresh_from_db()
+    assert old.portal_id is None
+    assert old.status == Workspace.Status.SUCCESS
+    assert ExtraTaskInfo.objects.filter(pk=run.pk, workspace=old).exists()
+    assert Workspace.objects.get(portal_id="4521").source_id == "02-01-new"
+
+
+def test_portal_sync_keeps_the_portal_id_of_a_stored_organization(settings):
+    """A GED organization refreshed by its id does not get it as portal id."""
+    settings.RESANA_WEB_ENDPOINT = "https://resana.example"
+    settings.SOURCE_BACKEND = RESANA_BACKEND
+    organization = OrganizationFactory(source_id="03-01-abc", portal_id=None)
+
+    with patch("core.sources.resana.backend.ResanaTokenManager"), patch(
+        "core.sources.resana.backend.ResanaMembersClient"
+    ) as members:
+        members.return_value.get_organization_workspaces.return_value = []
+        SourceManager().sync_organization_workspaces(UserFactory(), "03-01-abc")
+
+    organization.refresh_from_db()
+    assert organization.portal_id is None
+    assert organization.last_sync is not None
+
+
+def test_member_calls_keep_the_request_retry_cap(settings):
+    """Member lists fetched in worker threads still honour limited_retries()."""
+    settings.RESANA_WEB_ENDPOINT = "https://resana.example"
+    settings.SOURCE_BACKEND = RESANA_BACKEND
+    caps = []
+
+    def list_members(portal_id):
+        caps.append(_max_attempts_cap.get())
+        return [{"name": portal_id, "firstName": "", "email": ""}]
+
+    with patch("core.sources.resana.backend.ResanaTokenManager"), patch(
+        "core.sources.resana.backend.ResanaMembersClient"
+    ) as members:
+        members.return_value.get_organization_workspaces.return_value = [
+            {"id": str(index), "nom": f"Space {index}"} for index in range(20)
+        ]
+        members.return_value.get_workspaces.return_value = []
+        members.return_value.get_locked_workspaces.return_value = []
+        members.return_value.list_workspace_members.side_effect = list_members
+        with limited_retries(max_attempts=1):
+            SourceManager().sync_organization_workspaces(UserFactory(), "12")
+
+    assert caps == [1] * 20
+    assert Workspace.objects.get(portal_id="7").members[0]["name"] == "7"

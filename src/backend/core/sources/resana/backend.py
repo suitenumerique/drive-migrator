@@ -19,6 +19,11 @@ from core.backends.source import (
 )
 from core.models import Workspace
 from core.sources.resana.interstis_client import InterstisClient
+from core.sources.resana.portal_workspaces import (
+    PORTAL_SOURCE_PREFIX,
+    canonical_portal_workspace,
+    fetch_members,
+)
 from core.sources.resana.resana_lock_client import (
     ResanaChildDroitError,
     ResanaLockClient,
@@ -169,9 +174,6 @@ _FINALIZE_EXPORT_EXCEPTIONS = (
 )
 
 
-PORTAL_SOURCE_PREFIX = "portal:"
-
-
 def _portal_workspace_maps_from_listings(
     *listings,
 ) -> tuple[dict[str, str], dict[str, str]]:
@@ -241,35 +243,6 @@ def _organization_admin_role(entry: dict) -> bool | None:
         label.casefold() in _ADMIN_ORG_ROLE_LABELS
         or code.upper() in _ADMIN_ORG_ROLE_CODES
     )
-
-
-def _canonical_portal_workspace(portal_id: str, ged_uuid: str | None, placeholder: str):
-    """Return the GED row when both it and a portal placeholder exist.
-
-    Drops extra placeholder rows so the admin list does not count the same
-    Resana space twice.
-    """
-    candidates = []
-    if ged_uuid:
-        found = Workspace.objects.filter(source_id=ged_uuid).first()
-        if found is not None:
-            candidates.append(found)
-    found = Workspace.objects.filter(portal_id=portal_id).first()
-    if found is not None and found not in candidates:
-        candidates.append(found)
-    found = Workspace.objects.filter(source_id=placeholder).first()
-    if found is not None and found not in candidates:
-        candidates.append(found)
-    if not candidates:
-        return None
-    canonical = next(
-        (row for row in candidates if ged_uuid and row.source_id == ged_uuid),
-        candidates[0],
-    )
-    for extra in candidates:
-        if extra.pk != canonical.pk:
-            extra.delete()
-    return canonical
 
 
 class ResanaSourceBackend(AbstractSourceBackend):
@@ -407,11 +380,16 @@ class ResanaSourceBackend(AbstractSourceBackend):
         members_client = self._get_members_client()
         entries = members_client.get_organization_workspaces(organization_id)
         uuid_by_slug, _ = _portal_workspace_maps(members_client)
+        entries = [
+            (portal_id, entry)
+            for entry in entries
+            if (portal_id := _portal_entry_id(entry)) is not None
+        ]
+        members_by_id = fetch_members(
+            members_client, [portal_id for portal_id, _ in entries]
+        )
         workspaces = []
-        for entry in entries:
-            portal_id = _portal_entry_id(entry)
-            if portal_id is None:
-                continue
+        for portal_id, entry in entries:
             title = html.unescape(str(entry.get("nom") or portal_id))
             ged_uuid = uuid_by_slug.get(portal_id)
             raw = {
@@ -419,15 +397,8 @@ class ResanaSourceBackend(AbstractSourceBackend):
                 "uuid": ged_uuid,
                 "figer": entry.get("figer"),
             }
-            try:
-                members = members_client.list_workspace_members(portal_id)
-            except (requests.RequestException, ValueError, KeyError, TypeError):
-                logger.warning(
-                    "Could not list members of portal workspace %s", portal_id
-                )
-            else:
-                if isinstance(members, list):
-                    raw["members"] = members
+            if members_by_id.get(portal_id) is not None:
+                raw["members"] = members_by_id[portal_id]
             workspaces.append(
                 SourceWorkspace(
                     id=ged_uuid or f"{PORTAL_SOURCE_PREFIX}{portal_id}",
@@ -438,6 +409,12 @@ class ResanaSourceBackend(AbstractSourceBackend):
                 )
             )
         return workspaces
+
+    def find_workspace(self, source_ws: SourceWorkspace) -> Workspace | None:
+        """Reuse the row an org sync stored for this space, placeholder included."""
+        if not source_ws.portal_id:
+            return super().find_workspace(source_ws)
+        return canonical_portal_workspace(source_ws.portal_id, source_ws.id)
 
     def upsert_organization_workspace(
         self, organization, source_ws: SourceWorkspace
@@ -450,7 +427,7 @@ class ResanaSourceBackend(AbstractSourceBackend):
             return None
         ged_uuid = source_ws.raw_data.get("uuid")
         placeholder = f"{PORTAL_SOURCE_PREFIX}{portal_id}"
-        workspace = _canonical_portal_workspace(portal_id, ged_uuid, placeholder)
+        workspace = canonical_portal_workspace(portal_id, ged_uuid)
         if workspace is None:
             workspace = Workspace(
                 portal_id=portal_id,

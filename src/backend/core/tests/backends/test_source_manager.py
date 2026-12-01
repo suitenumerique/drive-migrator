@@ -173,9 +173,9 @@ def test_synchronize_leaves_admin_links_until_organizations_are_synced():
     manager.synchronize(user)
 
     assert user.workspaces.filter(source_id="ws-1").exists()
-    assert list(user.administered_organizations.values_list("source_id", flat=True)) == [
-        "gone"
-    ]
+    assert list(
+        user.administered_organizations.values_list("source_id", flat=True)
+    ) == ["gone"]
 
     manager.sync_administered_organizations(user)
 

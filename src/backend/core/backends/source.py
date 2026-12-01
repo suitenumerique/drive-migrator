@@ -196,6 +196,14 @@ class AbstractSourceBackend(ABC):
 
         return []
 
+    def find_workspace(self, source_ws: SourceWorkspace) -> Workspace | None:
+        """The stored row for `source_ws` in synchronize(), or None to create one.
+
+        A backend whose org sync stores rows under another id reconciles
+        them here, so both syncs keep one row per source workspace.
+        """
+        return Workspace.objects.filter(source_id=source_ws.id).first()
+
     def upsert_organization_workspace(
         self, organization, source_ws: SourceWorkspace
     ) -> Workspace | None:
@@ -231,22 +239,29 @@ class SourceManager:
         source_type = backend.source_type
 
         for source_ws in source_workspaces:
-            workspace = Workspace.objects.filter(source_id=source_ws.id).first()
-            if not workspace:
-                workspace = Workspace(source_id=source_ws.id, source_type=source_type)
-            workspace.title = source_ws.title
-            # Absent means the payload did not name an organization. Leave a
-            # previous link in place: the GED list often omits the field.
-            if source_ws.organization_id:
-                workspace.organization = Organization.from_external_id(
-                    source_ws.organization_id,
-                    source_ws.organization_name,
-                    from_portal=False,
-                )
-            if source_ws.portal_id:
-                workspace.portal_id = source_ws.portal_id
-            workspace.save()
-            user.workspaces.add(workspace)
+            # One transaction per workspace: find_workspace() may merge a
+            # placeholder into the row saved below.
+            with transaction.atomic():
+                workspace = backend.find_workspace(source_ws)
+                if not workspace:
+                    workspace = Workspace(
+                        source_id=source_ws.id, source_type=source_type
+                    )
+                # Adopts a placeholder the org sync stored under the portal id.
+                workspace.source_id = source_ws.id
+                workspace.title = source_ws.title
+                # Absent means the payload did not name an organization. Leave a
+                # previous link in place: the GED list often omits the field.
+                if source_ws.organization_id:
+                    workspace.organization = Organization.from_external_id(
+                        source_ws.organization_id,
+                        source_ws.organization_name,
+                        from_portal=False,
+                    )
+                if source_ws.portal_id:
+                    workspace.portal_id = source_ws.portal_id
+                workspace.save()
+                user.workspaces.add(workspace)
         # Note: workspaces that disappear from the source are NOT deleted from the DB.
         # This is intentional — this tool is designed for one-shot migrations, not
         # continuous sync. Orphaned workspace records are harmless and preserve history.
@@ -287,11 +302,21 @@ class SourceManager:
         now = timezone.now()
         synced = 0
         with transaction.atomic():
-            organization = Organization.from_external_id(
-                organization_id,
-                "",
-                from_portal=backend.portal_organization_ids,
+            # The lock serializes two refreshes of one organization, so they
+            # do not both create the same placeholder rows.
+            organization = (
+                Organization.objects.select_for_update()
+                .filter(source_id=organization_id)
+                .first()
             )
+            if organization is None:
+                # Only a new row takes organization_id as its portal id. A
+                # stored row keeps its own: it may come from the GED namespace.
+                organization = Organization.from_external_id(
+                    organization_id,
+                    "",
+                    from_portal=backend.portal_organization_ids,
+                )
             organization.admins.add(user)
             for source_ws in entries:
                 if (
