@@ -103,6 +103,9 @@ class AbstractSourceBackend(ABC):
 
     source_type: str  # e.g. "osmose", "filesystem", "resana" — persisted in Workspace.source_type
     label: str  # Human-readable label, e.g. "Osmose" — used in migration mail content
+    # True when the organization ids this backend returns belong to a second
+    # namespace (Resana portal numeric ids, not GED uuids). A new Organization
+    # then also stores the id as portal_id, so both namespaces find one row.
     portal_organization_ids: bool = False
     # True when get_administered_organizations() reads the source. Only then
     # may a sync drop admin links the source no longer reports; otherwise the
@@ -185,14 +188,24 @@ class AbstractSourceBackend(ABC):
         """
 
     def get_administered_organizations(self, _user) -> list[SourceOrganization]:
-        """Organizations this user administers on the source platform."""
+        """Organizations this user administers on the source platform.
+
+        Only read when `lists_administered_organizations` is True. The default
+        returns nothing: admins are then set by hand in the Django admin.
+        """
 
         return []
 
     def get_organization_workspaces(
         self, _user, _organization_id: str
     ) -> list[SourceWorkspace]:
-        """Shared workspaces of one organization on the source platform."""
+        """Shared workspaces of one organization on the source platform.
+
+        Must include the spaces the user is not a member of: the admin list is
+        the whole organization, unlike get_workspaces(). Each entry carries the
+        organization id. Raise requests errors as they come: the view turns
+        them into SourceUnavailable and nothing is stored.
+        """
 
         return []
 
@@ -207,7 +220,13 @@ class AbstractSourceBackend(ABC):
     def upsert_organization_workspace(
         self, organization, source_ws: SourceWorkspace
     ) -> Workspace | None:
-        """Create or update one workspace row for an organization sync."""
+        """Create or update one workspace row for an organization sync.
+
+        Returns None to skip an entry the source sent without an id. Runs in
+        the transaction of sync_organization_workspaces(). The default keys
+        rows by source_id, like synchronize(); a backend whose org listing
+        uses another id overrides this and find_workspace() together.
+        """
 
         if not source_ws.id:
             return None
@@ -234,6 +253,16 @@ class SourceManager:
         return backend_class()
 
     def synchronize(self, user) -> None:
+        """Store the workspaces `user` can migrate and link them to the user.
+
+        Called by the animator synchronize endpoint. The row comes from
+        backend.find_workspace(), so a row an organization sync stored first
+        (under another id) is reused instead of duplicated; source_id is then
+        set to the id this sync knows.
+
+        The organization link and portal_id are only written when the source
+        sent them: an absent value keeps what an org sync stored.
+        """
         backend = self.get_backend()
         source_workspaces = backend.get_workspaces(user)
         source_type = backend.source_type
@@ -267,7 +296,16 @@ class SourceManager:
         # continuous sync. Orphaned workspace records are harmless and preserve history.
 
     def sync_administered_organizations(self, user) -> None:
-        """Upsert administered organizations and drop stale admin links for `user`."""
+        """Upsert administered organizations and drop stale admin links for `user`.
+
+        When the backend lists organizations, the source is the truth: a link
+        the source no longer reports is removed, including one added by hand
+        in the Django admin. When it does not, nothing is touched, so hand-set
+        links are the only membership.
+
+        The source is read before the transaction opens: a source error
+        leaves every stored link in place.
+        """
         backend = self.get_backend()
         if not backend.lists_administered_organizations:
             logger.info(
@@ -296,7 +334,18 @@ class SourceManager:
         )
 
     def sync_organization_workspaces(self, user, organization_id: str) -> None:
-        """Upsert shared workspaces of one organization."""
+        """Upsert shared workspaces of one organization and stamp last_sync.
+
+        Called inside the admin's web request, not from Celery. The source is
+        read first, outside the transaction, so a source error stores nothing.
+        The writes then run in one transaction holding a row lock on the
+        organization: two admins refreshing the same organization run one
+        after the other instead of both creating the same rows.
+
+        Workspaces the source no longer lists are left as they are, like in
+        synchronize(). `user` is added to the organization admins: the view
+        has already checked they administer it.
+        """
         backend = self.get_backend()
         entries = backend.get_organization_workspaces(user, organization_id)
         now = timezone.now()

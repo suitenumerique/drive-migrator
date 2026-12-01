@@ -117,7 +117,13 @@ class AdminWorkspaceManagersAPIView(APIView):
 
 
 class AdminOrganizationsSynchronizeAPIView(APIView):
-    """Refresh the organizations the signed-in user administers, in this request."""
+    """Refresh the organizations the signed-in user administers, in this request.
+
+    This route is the only trigger of the membership refresh: neither the
+    Resana login nor the animator synchronize endpoint calls it. A source
+    error answers SourceUnavailable and keeps the stored links, so the last
+    known organizations stay readable.
+    """
 
     permission_classes = [AdminReportingEnabled]
 
@@ -139,7 +145,12 @@ class AdminOrganizationsSynchronizeAPIView(APIView):
 
 
 class AdminOrganizationSynchronizeAPIView(APIView):
-    """Refresh one organization's workspaces from the source, in this request."""
+    """Refresh one organization's workspaces from the source, in this request.
+
+    Answers 200 with last_sync once the rows are stored; a source error
+    stores nothing and leaves last_sync unchanged. Two admins refreshing the same organization are serialized by a row
+    lock in sync_organization_workspaces(), not by a cache lock.
+    """
 
     permission_classes = [AdminReportingEnabled]
 

@@ -56,8 +56,12 @@ def is_placeholder(workspace: Workspace) -> bool:
 def merge_placeholder(placeholder: Workspace, canonical: Workspace) -> None:
     """Move what a placeholder holds onto `canonical`, then delete it.
 
-    Runs, user links, the organization, members and the lock are kept. The
-    caller saves `canonical`.
+    Runs, user links, the organization, members and the lock are kept.
+    ExtraTaskInfo cascades on delete, so the runs must move first or the
+    migration history of the space is lost.
+
+    The placeholder is deleted before the caller saves `canonical`: it
+    frees the unique portal_id that `canonical` takes next.
     """
     ExtraTaskInfo.objects.filter(workspace=placeholder).update(workspace=canonical)
     canonical.user_set.add(*placeholder.user_set.all())
@@ -79,6 +83,10 @@ def canonical_portal_workspace(portal_id: str, ged_uuid: str | None):
     are merged into the winner so the admin list does not count the space
     twice. A real GED row is never deleted: when it still holds this portal
     id for another uuid, that stale id is cleared so the winner can take it.
+
+    Call it inside a transaction: it deletes and updates rows before the
+    caller saves the winner, and a failure in between must roll back.
+    Both callers (synchronize() and the org sync) open one.
     """
     placeholder_id = f"{PORTAL_SOURCE_PREFIX}{portal_id}"
     ged_row = Workspace.objects.filter(source_id=ged_uuid).first() if ged_uuid else None
