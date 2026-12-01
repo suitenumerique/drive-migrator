@@ -25,7 +25,12 @@ from core.api.permissions import AdminReportingEnabled
 from core.backends.source import SourceManager
 from core.models import Workspace
 from core.retrying_session import limited_retries
+from core.sources.resana.resana_members_client import ResanaPortalError
 from core.sources.resana.token_manager import ResanaTokenExpired
+
+# The portal can refuse with HTTP 200 and an error object: that is a source
+# failure for the admin too, not a server error.
+_SOURCE_ERRORS = (RequestException, ResanaPortalError)
 
 
 class AdminWorkspacePagination(PageNumberPagination):
@@ -125,7 +130,7 @@ class AdminOrganizationsSynchronizeAPIView(APIView):
                 SourceManager().sync_administered_organizations(request.user)
         except ResanaTokenExpired as exc:
             raise APIException("ResanaTokenRequired") from exc
-        except RequestException as exc:
+        except _SOURCE_ERRORS as exc:
             raise APIException("SourceUnavailable") from exc
         organizations = request.user.administered_organizations.order_by(
             "name", "source_id"
@@ -150,7 +155,7 @@ class AdminOrganizationSynchronizeAPIView(APIView):
                 )
         except ResanaTokenExpired as exc:
             raise APIException("ResanaTokenRequired") from exc
-        except RequestException as exc:
+        except _SOURCE_ERRORS as exc:
             raise APIException("SourceUnavailable") from exc
         organization.refresh_from_db()
         last_sync = organization.last_sync

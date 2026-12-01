@@ -276,6 +276,7 @@ class ResanaSourceBackend(AbstractSourceBackend):
     source_type = "resana"
     label = "Resana"
     portal_organization_ids = True
+    lists_administered_organizations = True
 
     def __init__(self):
         self._user = None

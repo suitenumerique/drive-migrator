@@ -14,6 +14,7 @@ from core.admin_reporting import (
     validate_list_params,
 )
 from core.models import ExtraTaskInfo, FeatureFlag, Workspace
+from core.sources.resana.resana_members_client import ResanaPortalError
 from core.sources.resana.token_manager import ResanaTokenExpired
 
 pytestmark = pytest.mark.django_db
@@ -1014,3 +1015,40 @@ def test_admin_sql_counts_search_and_file_counts(extra_task, django_assert_num_q
 
     assert [workspace.title for workspace in by_title] == ["Comité été"]
     assert [workspace.title for workspace in by_name] == ["Lié"]
+
+
+@reporting
+def test_synchronize_reports_a_portal_refusal(client, monkeypatch):
+    """An error object returned with HTTP 200 is SourceUnavailable, not a 500."""
+    user = factories.UserFactory()
+    client.force_login(user)
+    organization = factories.OrganizationFactory(source_id="12")
+    organization.admins.add(user)
+
+    def refused(*_args, **_kwargs):
+        raise ResanaPortalError("Accès refusé")
+
+    monkeypatch.setattr(
+        "core.api.views.admin_reporting.SourceManager.sync_organization_workspaces",
+        refused,
+    )
+    response = client.post(SYNCHRONIZE.format(source_id="12"))
+    assert response.status_code == 403
+    assert response.json()["error_name"] == "SourceUnavailable"
+
+
+@reporting
+def test_organizations_synchronize_reports_a_portal_refusal(client, monkeypatch):
+    """An error object returned with HTTP 200 is SourceUnavailable, not a 500."""
+    client.force_login(factories.UserFactory())
+
+    def refused(*_args, **_kwargs):
+        raise ResanaPortalError("Accès refusé")
+
+    monkeypatch.setattr(
+        "core.api.views.admin_reporting.SourceManager.sync_administered_organizations",
+        refused,
+    )
+    response = client.post(ORGANIZATIONS_SYNCHRONIZE)
+    assert response.status_code == 403
+    assert response.json()["error_name"] == "SourceUnavailable"

@@ -137,6 +137,7 @@ def test_synchronize_creates_the_organization_when_the_source_names_it():
 class _AdminOrgSource(AbstractSourceBackend):
     source_type = "fake"
     label = "Fake"
+    lists_administered_organizations = True
 
     def get_workspaces(self, user):
         return [SourceWorkspace(id="ws-1", title="Espace")]
@@ -205,10 +206,11 @@ def test_sync_administered_organizations_uses_the_backend():
 @pytest.mark.django_db
 @override_settings(SOURCE_BACKEND=FAKE_SOURCE_PATH)
 def test_sync_administered_organizations_noop_when_backend_has_none():
+    """A source that cannot list organizations keeps the links set by hand."""
     user = UserFactory()
     organization = OrganizationFactory()
     organization.admins.add(user)
 
     SourceManager().sync_administered_organizations(user)
 
-    assert user.administered_organizations.count() == 0
+    assert list(user.administered_organizations.all()) == [organization]

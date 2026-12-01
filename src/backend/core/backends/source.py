@@ -104,6 +104,10 @@ class AbstractSourceBackend(ABC):
     source_type: str  # e.g. "osmose", "filesystem", "resana" — persisted in Workspace.source_type
     label: str  # Human-readable label, e.g. "Osmose" — used in migration mail content
     portal_organization_ids: bool = False
+    # True when get_administered_organizations() reads the source. Only then
+    # may a sync drop admin links the source no longer reports; otherwise the
+    # links set by hand in the Django admin are the only truth.
+    lists_administered_organizations: bool = False
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -250,6 +254,12 @@ class SourceManager:
     def sync_administered_organizations(self, user) -> None:
         """Upsert administered organizations and drop stale admin links for `user`."""
         backend = self.get_backend()
+        if not backend.lists_administered_organizations:
+            logger.info(
+                "Source %s does not list organizations; admin links left as is",
+                backend.source_type,
+            )
+            return
         entries = backend.get_administered_organizations(user)
         kept = []
         with transaction.atomic():
