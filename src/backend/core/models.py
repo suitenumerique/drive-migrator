@@ -11,7 +11,8 @@ from django.conf import settings
 from django.contrib.auth import models as auth_models
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.core import mail, validators
-from django.db import models
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, models, transaction
 from django.utils.functional import lazy
 from django.utils.translation import gettext_lazy as _
 
@@ -121,16 +122,23 @@ class Organization(BaseModel):
         (portal numeric id vs GED uuid); a row is reused only when the strings
         happen to be equal. A different id stays a second row. An empty name
         does not replace a stored one.
+
+        Two syncs can create the same organization at once: the loser of the
+        unique constraint reads the row the winner stored.
         """
-        organization = cls.objects.filter(source_id=external_id).first()
+        organization = cls._find_by_external_id(external_id)
         if organization is None:
-            organization = cls.objects.filter(portal_id=external_id).first()
-        if organization is None:
-            return cls.objects.create(
-                source_id=external_id,
-                name=name or external_id,
-                portal_id=external_id if from_portal else None,
-            )
+            try:
+                with transaction.atomic():
+                    return cls.objects.create(
+                        source_id=external_id,
+                        name=name or external_id,
+                        portal_id=external_id if from_portal else None,
+                    )
+            except (IntegrityError, ValidationError):
+                organization = cls._find_by_external_id(external_id)
+                if organization is None:
+                    raise
         changed = False
         if from_portal and not organization.portal_id:
             organization.portal_id = external_id
@@ -140,6 +148,14 @@ class Organization(BaseModel):
             changed = True
         if changed:
             organization.save()
+        return organization
+
+    @classmethod
+    def _find_by_external_id(cls, external_id: str):
+        """The row whose source_id, else portal_id, is `external_id`."""
+        organization = cls.objects.filter(source_id=external_id).first()
+        if organization is None:
+            organization = cls.objects.filter(portal_id=external_id).first()
         return organization
 
 
