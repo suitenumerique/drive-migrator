@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta
 from datetime import timezone as dt_timezone
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 from django.utils import timezone
@@ -14,6 +15,7 @@ from freezegun import freeze_time
 
 from core.encryption import decrypt_token, encrypt_token
 from core.factories import UserFactory
+from core.models import User
 from core.sources.resana.migrator_auth import MigratorClient
 from core.sources.resana.token_manager import (
     ResanaTokenExpired,
@@ -126,6 +128,45 @@ def test_get_valid_token_does_not_refresh_when_still_valid(settings):
     with patch.object(ResanaTokenManager, "_refresh") as mock_refresh:
         ResanaTokenManager(user).get_valid_token()
     mock_refresh.assert_not_called()
+
+
+def test_get_valid_token_uses_the_session_another_process_refreshed(
+    settings: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A migration holding the user since its start uses the session the
+    keep-alive CronJob or another worker stored since, not its stale copy."""
+    settings.OIDC_TOKENS_ENCRYPTION_KEY = _fernet_key()
+    user = _make_user(
+        access="old-access",
+        refresh="my-refresh",
+        expires_at=timezone.now() + timedelta(hours=2),
+    )
+    user.resana_session_id = encrypt_token("old-sess")
+    user.resana_csrf_token = encrypt_token("old-csrf")
+    user.save()
+    manager = ResanaTokenManager(user)
+
+    # Another process renews the session in the database.
+    other_copy = User.objects.get(pk=user.pk)
+    other_copy.resana_access_token = encrypt_token("new-access")
+    other_copy.resana_session_id = encrypt_token("new-sess")
+    other_copy.resana_csrf_token = encrypt_token("new-csrf")
+    other_copy.resana_token_expires_at = timezone.now() + timedelta(hours=3)
+    other_copy.save()
+
+    refreshes: list[bool] = []
+    monkeypatch.setattr(
+        ResanaTokenManager,
+        "_refresh",
+        lambda _manager, keep_access_token=False: refreshes.append(keep_access_token),
+    )
+
+    token = manager.get_valid_token()
+
+    assert not refreshes
+    assert token == "new-access"
+    assert manager.get_session_id() == "new-sess"
+    assert manager.get_csrf_token() == "new-csrf"
 
 
 # ---------------------------------------------------------------------------

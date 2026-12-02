@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- Keep the Resana sessions of queued or running migrations alive #341
+
 ## [v0.14.1] - 2026-12-01
 
 ### Changed

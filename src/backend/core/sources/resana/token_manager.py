@@ -197,6 +197,10 @@ class ResanaTokenManager:
             ) from exc
 
     def _get_valid_token(self, require_offline_token: bool) -> str:
+        # Another process may have refreshed since this user was loaded (the
+        # keep-alive CronJob, another worker): use its longer-lived token, and
+        # don't take the refresh lock for a refresh already made.
+        self.user.refresh_from_db(fields=RESANA_TOKEN_FIELDS)
         if (
             self._token_is_fresh()
             and self._offline_token_is_fresh()

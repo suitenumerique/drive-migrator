@@ -6,7 +6,8 @@ from django.conf import settings
 from django.contrib.auth.hashers import make_password
 
 import factory.fuzzy
-from faker import Faker
+from celery import states
+from django_celery_results.models import TaskResult
 
 from core import models
 
@@ -36,3 +37,25 @@ class WorkspaceFactory(factory.django.DjangoModelFactory):
     title = factory.Faker("bs")
     source_id = factory.Faker("uuid4")
     source_type = "osmose"
+
+
+class TaskResultFactory(factory.django.DjangoModelFactory):
+    """A Celery task result, pending as push_workspace_task leaves it."""
+
+    class Meta:
+        model = TaskResult
+
+    task_id = factory.Faker("uuid4")
+    task_name = "core.processing.tasks.export"
+    status = states.PENDING
+
+
+class ExtraTaskInfoFactory(factory.django.DjangoModelFactory):
+    """A migration of a workspace by a user, as push_workspace_task records it."""
+
+    class Meta:
+        model = models.ExtraTaskInfo
+
+    task_result = factory.SubFactory(TaskResultFactory)
+    workspace = factory.SubFactory(WorkspaceFactory)
+    user = factory.SubFactory(UserFactory)
