@@ -255,6 +255,7 @@ class WorkspaceAdmin(admin.ModelAdmin):
         "source_id",
         "title",
         "migration_user__email",
+        "user__email",
     )
     inlines = [ExtraTaskInfoAdminInline]
 

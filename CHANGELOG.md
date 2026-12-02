@@ -15,6 +15,7 @@ and this project adheres to
 ### Changed
 
 - Hide task name columns in the task result admin list #342
+- Search workspaces by the email of their users in the admin #342
 
 ## [v0.15.0] - 2026-12-03
 

@@ -120,6 +120,18 @@ def _extra_task(workspace, user=None, task_id="task-1"):
     )
 
 
+def test_workspace_changelist_searches_by_linked_user_email():
+    """A workspace is found by the email of a linked user, without migration user."""
+    found = WorkspaceFactory(title="Found", migration_user=None)
+    UserFactory(email="alice@example.com").workspaces.add(found)
+    other = WorkspaceFactory(title="Other", migration_user=None)
+    UserFactory(email="bob@example.com").workspaces.add(other)
+
+    response = _admin_client().get("/admin/core/workspace/", {"q": "alice@example.com"})
+
+    assert list(response.context["cl"].queryset) == [found]
+
+
 def test_extra_task_changelist_escapes_workspace_title():
     """A workspace title is user data: it is rendered escaped inside its link."""
     workspace = WorkspaceFactory(title="<b>evil</b>")
