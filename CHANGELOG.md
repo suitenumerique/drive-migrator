@@ -8,6 +8,14 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- Show the raised error name in the task result admin list #342
+
+### Changed
+
+- Hide task name columns in the task result admin list #342
+
 ## [v0.15.0] - 2026-12-03
 
 ### Added

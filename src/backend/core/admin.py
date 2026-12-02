@@ -1,6 +1,7 @@
 """Admin classes and registrations for core app."""
 
 import csv
+import re
 
 from django import forms
 from django.contrib import admin, messages
@@ -558,9 +559,14 @@ class TaskResultListAdmin(TaskResultAdmin):
     related workspace and user."""
 
     list_display = (
-        *TaskResultAdmin.list_display,
+        *(
+            field_name
+            for field_name in TaskResultAdmin.list_display
+            if field_name not in ("periodic_task_name", "task_name")
+        ),
         "get_workspace",
         "get_user",
+        "get_error",
     )
     list_filter = TaskResultAdmin.list_filter
     search_fields = (
@@ -605,3 +611,22 @@ class TaskResultListAdmin(TaskResultAdmin):
 
     get_user.short_description = "User"
     get_user.admin_order_field = "extrataskinfo__user__email"
+
+    def get_error(self, obj):
+        """Class name of the exception raised at the end of a traceback.
+
+        Chained exceptions print one traceback each, the raised one comes last.
+        """
+        # The frames of a traceback are indented: the first unindented line after them
+        # starts with the dotted path of the exception, whatever its message contains.
+        traceback_error_regex = re.compile(
+            r"^Traceback \(most recent call last\):\n(?:[ \t].*\n)+([^\s:]+)",
+            re.MULTILINE,
+        )
+
+        errors = traceback_error_regex.findall(obj.traceback or "")
+        if not errors:
+            return "-"
+        return errors[-1].rsplit(".", 1)[-1]
+
+    get_error.short_description = "Error"

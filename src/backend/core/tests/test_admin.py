@@ -2,6 +2,7 @@
 
 import csv
 import io
+from traceback import format_exc
 
 from django.contrib import admin
 from django.contrib.messages.storage.fallback import FallbackStorage
@@ -11,7 +12,7 @@ from django.utils import timezone
 import pytest
 from django_celery_results.models import TaskResult
 
-from core.admin import UserAdmin, WorkspaceAdmin
+from core.admin import TaskResultListAdmin, UserAdmin, WorkspaceAdmin
 from core.factories import UserFactory, WorkspaceFactory
 from core.models import ExtraTaskInfo, ResanaEmailMapping, User, Workspace
 
@@ -187,6 +188,66 @@ def test_taskresult_changelist_shows_empty_cells_without_extra_task_info():
     assert response.status_code == 200
     assert '<td class="field-get_workspace">-</td>' in content
     assert '<td class="field-get_user">-</td>' in content
+
+
+def test_taskresult_changelist_hides_task_name_columns():
+    """The task names are left out of the changelist; other columns are kept."""
+    TaskResult.objects.create(task_id="task-1")
+
+    response = _admin_client().get("/admin/django_celery_results/taskresult/")
+
+    content = response.content.decode()
+    assert "field-task_id" in content
+    assert "field-task_name" not in content
+    assert "field-periodic_task_name" not in content
+
+
+def _raise_chained_error():
+    try:
+        raise KeyError("first")
+    except KeyError as error:
+        raise ValueError("Failed\nDetails: several\nlines") from error
+
+
+def test_taskresult_changelist_shows_raised_error_name():
+    """The error column names the raised exception, not its cause or message."""
+    try:
+        _raise_chained_error()
+    except ValueError:
+        TaskResult.objects.create(task_id="task-1", traceback=format_exc())
+
+    response = _admin_client().get("/admin/django_celery_results/taskresult/")
+
+    assert '<td class="field-get_error">ValueError</td>' in response.content.decode()
+
+
+@pytest.mark.parametrize(
+    ("traceback", "expected"),
+    [
+        (None, "-"),
+        ("", "-"),
+        ("not a traceback", "-"),
+        (
+            "Traceback (most recent call last):\n"
+            '  File "session.py", line 493, in send\n'
+            "    raise EndpointConnectionError()\n"
+            'botocore.exceptions.EndpointConnectionError: Could not connect: "http://x"\n',
+            "EndpointConnectionError",
+        ),
+        (
+            "Traceback (most recent call last):\n"
+            '  File "task.py", line 1, in run\n'
+            "    raise KeyboardInterrupt\n"
+            "KeyboardInterrupt\n",
+            "KeyboardInterrupt",
+        ),
+    ],
+)
+def test_taskresult_get_error(traceback, expected):
+    """The error name has no module path; without traceback it is the empty value."""
+    model_admin = TaskResultListAdmin(TaskResult, admin.site)
+
+    assert model_admin.get_error(TaskResult(traceback=traceback)) == expected
 
 
 def test_taskresult_changelist_escapes_workspace_title():
