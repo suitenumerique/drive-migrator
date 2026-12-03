@@ -8,6 +8,8 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [v0.15.0] - 2026-12-03
+
 ### Added
 
 - Keep the Resana sessions of queued or running migrations alive #341
@@ -242,7 +244,8 @@ and this project adheres to
 
 - delete unused var in Makefile
 
-[unreleased]: https://github.com/suitenumerique/drive-migrator/compare/v0.14.1...main
+[unreleased]: https://github.com/suitenumerique/drive-migrator/compare/v0.15.0...main
+[v0.15.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.15.0
 [v0.14.1]: https://github.com/suitenumerique/drive-migrator/releases/v0.14.1
 [v0.14.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.14.0
 [v0.13.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.13.0
