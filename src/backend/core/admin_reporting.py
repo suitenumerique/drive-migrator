@@ -297,10 +297,9 @@ def require_organization(user, source_id: str | None) -> Organization:
 
 def ensure_workspace_admin(user, workspace: Workspace) -> Organization:
     """Refuse when the workspace has no organization or the user is not its admin."""
-    organization = workspace.organization
-    if organization is None or not organization.admins.filter(pk=user.pk).exists():
+    if not user.administers(workspace.organization):
         raise APIException("NotOrganizationAdmin")
-    return organization
+    return workspace.organization
 
 
 def validate_list_params(params) -> dict:

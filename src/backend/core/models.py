@@ -482,6 +482,12 @@ class User(AbstractBaseUser, BaseModel, auth_models.PermissionsMixin):
         """Return the organization with this source_id if self is one of its admins."""
         return self.administered_organizations.filter(source_id=source_id).first()
 
+    def administers(self, organization: Organization | None) -> bool:
+        """True when self is one of the admins of `organization`."""
+        if organization is None:
+            return False
+        return self.administered_organizations.filter(pk=organization.pk).exists()
+
 
 class FeatureFlag(models.Model):
     class Name(models.TextChoices):
