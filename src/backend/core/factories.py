@@ -51,10 +51,11 @@ class TokenFactory(factory.django.DjangoModelFactory):
 
 
 class MigrationRunFactory(factory.django.DjangoModelFactory):
-    """A migration run, PENDING unless a status is given."""
+    """A migration run to Drive, PENDING unless a status is given."""
 
     class Meta:
         model = models.MigrationRun
 
     workspace = factory.SubFactory(WorkspaceFactory)
     user = factory.SubFactory(UserFactory)
+    destination = "drive"

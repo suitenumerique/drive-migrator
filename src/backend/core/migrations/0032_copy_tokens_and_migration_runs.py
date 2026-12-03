@@ -1,16 +1,27 @@
 """Copy the stored credentials and runs into Token and MigrationRun.
 
-Kept apart from the schema and the constraints: on PostgreSQL, rows written
+Kept apart from the schema and the constraint: on PostgreSQL, rows written
 with deferred foreign keys block a later ALTER TABLE in the same transaction
 ("pending trigger events"). Django runs each migration in its own transaction.
+
+User and Workspace columns are left in place: this is a one-shot copy, and
+they keep being written until the code reads the new models.
 """
 
 from collections import defaultdict
 
 from django.db import migrations
 
-# Statuses stored on Workspace today. A run has no NONE.
+# Workspace statuses that describe a run. NONE describes none.
 _RUN_STATUSES = {"PENDING", "SUCCESS", "FAILURE"}
+
+# A Workspace destination status as a run status. NONE: not started yet.
+_DESTINATION_RUN_STATUS = {
+    "NONE": "PENDING",
+    "PENDING": "PENDING",
+    "SUCCESS": "SUCCESS",
+    "FAILURE": "FAILURE",
+}
 
 
 def _extra_info(user):
@@ -68,69 +79,97 @@ def _copy_tokens(user_model, token_model):
 
 
 def _earlier_status(task_status):
-    """Status of a run that is not the latest one still stored on the workspace.
+    """Status of a run older than the one stored on the workspace.
 
-    A Celery success is stored as CLEARED so only one SUCCESS remains. A
-    failure, a revoked task, or a task still unfinished is stored as FAILURE:
+    A failure, a revoked task, or a task still unfinished is stored as FAILURE:
     it is no longer in progress.
     """
     if task_status == "SUCCESS":
-        return "CLEARED"
+        return "SUCCESS"
     return "FAILURE"
 
 
-def _snapshot(workspace):
-    return {
-        "destination_statuses": workspace.destination_statuses or {},
-        "destination_metadata": workspace.destination_metadata or {},
-        "members": workspace.members or [],
-        "is_truncated": workspace.is_truncated,
-        "source_lock_state": workspace.source_lock_state or {},
-        "download_errors": workspace.download_errors or [],
-        "upload_errors": workspace.upload_errors or [],
-    }
+def _destination_runs(workspace):
+    """Split the run stored on the workspace into one run per destination.
+
+    Returns (destination, status, fields) tuples, destinations sorted by name.
+    Upload errors and metadata go to their own destination. Only the first
+    run in progress keeps its status: a workspace has at most one, so the
+    others are CLEARED, kept as history but not displayed.
+    """
+    destination_statuses = workspace.destination_statuses or {}
+    if not destination_statuses:
+        destination_statuses = {"": workspace.status}
+    metadata = workspace.destination_metadata or {}
+    runs = []
+    in_progress = False
+    for destination in sorted(destination_statuses):
+        status = _DESTINATION_RUN_STATUS.get(
+            destination_statuses[destination], "FAILURE"
+        )
+        if status == "PENDING":
+            if in_progress:
+                status = "CLEARED"
+            in_progress = True
+        runs.append(
+            (
+                destination,
+                status,
+                {
+                    "destination_metadata": metadata.get(destination, {}),
+                    "is_truncated": workspace.is_truncated,
+                    "download_errors": workspace.download_errors or [],
+                    "upload_errors": [
+                        error
+                        for error in workspace.upload_errors or []
+                        # Entries without a destination came from Drive.
+                        if error.get("destination", "drive") == destination
+                    ],
+                },
+            )
+        )
+    return runs
 
 
-def _empty_snapshot():
-    return {
-        "destination_statuses": {},
-        "destination_metadata": {},
-        "members": [],
-        "is_truncated": False,
-        "source_lock_state": {},
-        "download_errors": [],
-        "upload_errors": [],
-    }
-
-
-def _create_run(
-    run_model, workspace, user_id, status, snapshot, created_at, tokens
-):
+def _create_run(run_model, workspace, user_id, run, created_at, tokens):
+    destination, status, fields = run
     source_token = None
     if workspace.source_type == "resana":
         source_token = tokens.get((user_id, "resana"))
-    run = run_model(
+    destination_token = None
+    if destination in ("drive", "resana"):
+        destination_token = tokens.get((user_id, destination))
+    created = run_model.objects.create(
         workspace_id=workspace.pk,
         user_id=user_id,
+        destination=destination,
         status=status,
         source_token=source_token,
-        **snapshot,
+        destination_token=destination_token,
+        **fields,
     )
-    run.save()
-    drive = tokens.get((user_id, "drive"))
-    if drive is not None and "drive" in snapshot["destination_statuses"]:
-        run.destination_tokens.add(drive)
     if created_at is not None:
-        run_model.objects.filter(pk=run.pk).update(created_at=created_at)
-    return run
+        run_model.objects.filter(pk=created.pk).update(created_at=created_at)
+    return created
 
 
-def copy_tokens_and_migrations(apps, schema_editor):
+def _create_runs(run_model, workspace, user_id, runs, created_at, tokens):
+    """Create the runs and return the first one, the task links to it."""
+    created = [
+        _create_run(run_model, workspace, user_id, run, created_at, tokens)
+        for run in runs
+    ]
+    return created[0]
+
+
+def copy_tokens_and_migrations(apps, schema_editor):  # pylint: disable=unused-argument
     """Copy the credentials and runs already stored.
 
-    User and Workspace columns are left in place. One Token per stored
-    credential. One MigrationRun per ExtraTaskInfo. The workspace columns,
-    which only describe the latest run, are copied onto that latest run.
+    One Token per stored credential. One MigrationRun per ExtraTaskInfo,
+    except the run stored on the workspace, which becomes one MigrationRun
+    per destination. Older runs have no destination: the workspace columns
+    only describe the latest one. A workspace reset to NONE has all its runs
+    CLEARED.
     """
     user_model = apps.get_model("core", "User")
     token_model = apps.get_model("core", "Token")
@@ -145,75 +184,68 @@ def copy_tokens_and_migrations(apps, schema_editor):
     for extra in extra_model.objects.all():
         extras_by_workspace[extra.workspace_id].append(extra)
 
-    task_result_ids = [
-        extra.task_result_id
-        for extras in extras_by_workspace.values()
-        for extra in extras
-    ]
     task_results = {
         task.pk: task
-        for task in task_result_model.objects.filter(pk__in=task_result_ids)
+        for task in task_result_model.objects.filter(
+            pk__in=[
+                extra.task_result_id
+                for extras in extras_by_workspace.values()
+                for extra in extras
+            ]
+        )
+    }
+
+    no_destination = {
+        "destination_metadata": {},
+        "is_truncated": False,
+        "download_errors": [],
+        "upload_errors": [],
     }
 
     for workspace in workspace_model.objects.all().iterator():
-        extras = extras_by_workspace.get(workspace.pk, [])
-        extras.sort(
+        extras = sorted(
+            extras_by_workspace.get(workspace.pk, []),
             key=lambda extra: (
                 task_results[extra.task_result_id].date_created,
                 extra.pk,
-            )
+            ),
         )
+        is_run = workspace.status in _RUN_STATUSES
         if not extras:
-            if workspace.status not in _RUN_STATUSES:
-                continue
-            _create_run(
-                run_model,
-                workspace,
-                workspace.migration_user_id,
-                workspace.status,
-                _snapshot(workspace),
-                workspace.updated_at,
-                tokens,
-            )
+            if is_run:
+                _create_runs(
+                    run_model,
+                    workspace,
+                    workspace.migration_user_id,
+                    _destination_runs(workspace),
+                    workspace.updated_at,
+                    tokens,
+                )
             continue
 
-        latest = extras[-1] if workspace.status in _RUN_STATUSES else None
         for extra in extras:
             task = task_results[extra.task_result_id]
             user_id = extra.user_id or workspace.migration_user_id
-            if workspace.status == "NONE" or extra is not latest:
-                status = (
-                    "CLEARED"
-                    if workspace.status == "NONE"
-                    else _earlier_status(task.status)
-                )
-                snapshot = _empty_snapshot()
+            if is_run and extra is extras[-1]:
+                runs = _destination_runs(workspace)
+            elif is_run:
+                runs = [("", _earlier_status(task.status), no_destination)]
             else:
-                status = workspace.status
-                snapshot = _snapshot(workspace)
-            run = _create_run(
-                run_model,
-                workspace,
-                user_id,
-                status,
-                snapshot,
-                task.date_created,
-                tokens,
+                runs = [("", "CLEARED", no_destination)]
+            extra.migration_run = _create_runs(
+                run_model, workspace, user_id, runs, task.date_created, tokens
             )
-            extra.migration_run = run
             extra.save(update_fields=["migration_run"])
 
 
-def delete_copied_tokens_and_migrations(apps, schema_editor):
+def delete_copied_tokens_and_migrations(apps, schema_editor):  # pylint: disable=unused-argument
     """Drop the copied rows without deleting the task history they point at."""
-    extra_model = apps.get_model("core", "ExtraTaskInfo")
-    extra_model.objects.update(migration_run=None)
+    apps.get_model("core", "ExtraTaskInfo").objects.update(migration_run=None)
     apps.get_model("core", "MigrationRun").objects.all().delete()
     apps.get_model("core", "Token").objects.all().delete()
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ("core", "0031_token_and_migrationrun"),
         ("django_celery_results", "0011_taskresult_periodic_task_name"),
