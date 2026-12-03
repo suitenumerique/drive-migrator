@@ -1,0 +1,357 @@
+"""Token and MigrationRun models, and the copy of the rows already stored."""
+
+import importlib
+from datetime import timedelta
+
+from django.apps import apps
+from django.core.exceptions import ValidationError
+from django.utils import timezone
+
+import pytest
+from django_celery_results.models import TaskResult
+
+from core import factories
+from core.models import (
+    ExtraTaskInfo,
+    MigrationRun,
+    Token,
+    Workspace,
+    prefetch_migration_runs_by_relevance,
+)
+
+backfill = importlib.import_module(
+    "core.migrations.0032_copy_tokens_and_migration_runs"
+)
+
+pytestmark = pytest.mark.django_db
+
+
+def _task(task_id, status, when):
+    task = TaskResult.objects.create(task_id=task_id, status=status)
+    TaskResult.objects.filter(pk=task.pk).update(date_created=when)
+    task.refresh_from_db()
+    return task
+
+
+def _run(workspace, task, user=None):
+    return ExtraTaskInfo.objects.create(
+        task_result=task, workspace=workspace, user=user
+    )
+
+
+def test_copy_stores_generic_tokens_and_keeps_user_columns():
+    """Existing credentials become Token rows. The user columns stay."""
+    expires_at = timezone.now() + timedelta(hours=1)
+    user = factories.UserFactory(
+        resana_access_token="enc-access",
+        resana_refresh_token="enc-refresh",
+        resana_session_id="enc-session",
+        resana_csrf_token="enc-csrf",
+        resana_token_expires_at=expires_at,
+        oidc_access_token="oidc-access",
+        oidc_refresh_token="oidc-refresh",
+        oidc_token_expires_at=expires_at,
+    )
+    bare = factories.UserFactory()
+
+    backfill.copy_tokens_and_migrations(apps, None)
+
+    resana = Token.objects.get(user=user, backend="resana")
+    assert resana.access_token == "enc-access"
+    assert resana.refresh_token == "enc-refresh"
+    assert resana.expires_at == expires_at
+    assert resana.extra_info == {
+        "resana_session_id": "enc-session",
+        "resana_csrf_token": "enc-csrf",
+    }
+    drive = Token.objects.get(user=user, backend="drive")
+    assert drive.access_token == "oidc-access"
+    assert drive.extra_info == {}
+    assert Token.objects.filter(user=bare).count() == 0
+    user.refresh_from_db()
+    assert user.resana_access_token == "enc-access"
+    assert user.oidc_access_token == "oidc-access"
+
+
+def test_copy_builds_one_run_per_stored_task():
+    """The latest task keeps the workspace columns. Earlier ones stay history."""
+    earlier = timezone.now() - timedelta(days=2)
+    later = timezone.now() - timedelta(days=1)
+    user = factories.UserFactory(
+        resana_access_token="enc-access",
+        resana_refresh_token="enc-refresh",
+        oidc_access_token="oidc-access",
+        oidc_refresh_token="oidc-refresh",
+    )
+    workspace = factories.WorkspaceFactory(
+        source_type="resana",
+        status=Workspace.Status.SUCCESS,
+        destination_statuses={"drive": Workspace.Status.SUCCESS},
+        destination_metadata={"drive": {"workspace_id": "root"}},
+        is_truncated=True,
+        download_errors=[{"id": "1", "name": "a.pdf", "path": "a.pdf", "error": "x"}],
+        upload_errors=[{"destination": "drive", "path": "b.pdf", "error": "too_big"}],
+        migration_user=user,
+    )
+    first = _run(workspace, _task("first", "SUCCESS", earlier), user)
+    second = _run(workspace, _task("second", "FAILURE", later), user)
+
+    reset = factories.WorkspaceFactory(
+        source_type="osmose", status=Workspace.Status.NONE
+    )
+    reset_task = _run(reset, _task("reset", "SUCCESS", later))
+
+    failed = factories.WorkspaceFactory(
+        source_type="filesystem",
+        status=Workspace.Status.FAILURE,
+        download_errors=[{"id": "2", "name": "c.pdf", "path": "c.pdf", "error": "y"}],
+        migration_user=user,
+    )
+    failed_at = failed.updated_at
+
+    backfill.copy_tokens_and_migrations(apps, None)
+
+    runs = list(MigrationRun.objects.filter(workspace=workspace).order_by("created_at"))
+    assert [(run.status, run.destination) for run in runs] == [
+        (MigrationRun.Status.SUCCESS, ""),
+        (MigrationRun.Status.SUCCESS, "drive"),
+    ]
+    assert runs[0].download_errors == []
+    assert runs[0].created_at == earlier
+    assert runs[0].source_token.backend == "resana"
+    assert runs[0].destination_token is None
+    assert runs[1].destination_metadata == {"workspace_id": "root"}
+    assert runs[1].is_truncated is True
+    assert runs[1].download_errors[0]["id"] == "1"
+    assert runs[1].upload_errors[0]["path"] == "b.pdf"
+    assert runs[1].created_at == later
+    assert runs[1].destination_token.backend == "drive"
+    first.refresh_from_db()
+    second.refresh_from_db()
+    assert first.migration_run_id == runs[0].pk
+    assert second.migration_run_id == runs[1].pk
+    assert workspace.current_migration_run() == runs[1]
+
+    reset_run = MigrationRun.objects.get(workspace=reset)
+    assert reset_run.status == MigrationRun.Status.CLEARED
+    assert reset_run.source_token is None
+    reset_task.refresh_from_db()
+    assert reset_task.migration_run_id == reset_run.pk
+
+    failed_run = MigrationRun.objects.get(workspace=failed)
+    assert failed_run.status == MigrationRun.Status.FAILURE
+    assert failed_run.destination == ""
+    assert failed_run.download_errors[0]["id"] == "2"
+    assert failed_run.created_at == failed_at
+    workspace.refresh_from_db()
+    assert workspace.status == Workspace.Status.SUCCESS
+    assert workspace.destination_metadata == {"drive": {"workspace_id": "root"}}
+
+
+def test_copy_splits_a_run_stored_for_several_destinations():
+    """One run per destination, each with its own errors and metadata."""
+    user = factories.UserFactory(oidc_access_token="oidc-access")
+    workspace = factories.WorkspaceFactory(
+        status=Workspace.Status.PENDING,
+        destination_statuses={
+            "archive": Workspace.Status.PENDING,
+            "drive": Workspace.Status.PENDING,
+            "resana": Workspace.Status.FAILURE,
+        },
+        destination_metadata={"drive": {"workspace_id": "root"}},
+        upload_errors=[
+            {"path": "old.pdf", "error": "too_big"},
+            {"destination": "resana", "path": "r.pdf", "error": "refused"},
+        ],
+        migration_user=user,
+    )
+    task = _run(workspace, _task("split", "STARTED", timezone.now()), user)
+
+    backfill.copy_tokens_and_migrations(apps, None)
+
+    runs = {
+        run.destination: run for run in MigrationRun.objects.filter(workspace=workspace)
+    }
+    assert {name: run.status for name, run in runs.items()} == {
+        "archive": MigrationRun.Status.PENDING,
+        "drive": MigrationRun.Status.CLEARED,
+        "resana": MigrationRun.Status.FAILURE,
+    }
+    assert runs["drive"].destination_metadata == {"workspace_id": "root"}
+    assert runs["drive"].destination_token.backend == "drive"
+    assert runs["archive"].destination_token is None
+    assert [error["path"] for error in runs["drive"].upload_errors] == ["old.pdf"]
+    assert [error["path"] for error in runs["resana"].upload_errors] == ["r.pdf"]
+    task.refresh_from_db()
+    assert task.migration_run_id == runs["archive"].pk
+
+
+def test_several_tokens_can_share_a_user_and_a_backend():
+    """Rewrite and create both stay possible: no unique constraint."""
+    user = factories.UserFactory()
+    factories.TokenFactory.create_batch(2, user=user, backend=Token.Backend.RESANA)
+    assert Token.objects.filter(user=user, backend=Token.Backend.RESANA).count() == 2
+
+
+def test_a_token_belongs_to_a_known_platform():
+    """The backend is one of the platforms that hold user credentials."""
+    with pytest.raises(ValidationError):
+        factories.TokenFactory(backend="osmose")
+    assert (
+        str(factories.TokenFactory.build(user_id="u-1")) == "drive token for user u-1"
+    )
+
+
+def test_one_token_serves_both_sides_of_a_run():
+    """A Resana to Resana run points twice at the same row, not at a copy."""
+    token = factories.TokenFactory(backend=Token.Backend.RESANA)
+    run = factories.MigrationRunFactory(
+        user=token.user,
+        destination="resana",
+        source_token=token,
+        destination_token=token,
+    )
+    assert Token.objects.filter(user=token.user).count() == 1
+    assert list(token.source_migration_runs.all()) == [run]
+    assert list(token.destination_migration_runs.all()) == [run]
+
+
+def test_deleting_a_run_keeps_its_task_history():
+    """The task and its integrity report outlive the run."""
+    run = factories.MigrationRunFactory()
+    info = _run(run.workspace, _task("kept", "SUCCESS", timezone.now()))
+    info.migration_run = run
+    info.save()
+
+    run.delete()
+
+    info.refresh_from_db()
+    assert info.migration_run is None
+
+
+@pytest.mark.parametrize("status", MigrationRun.IN_PROGRESS_STATUSES)
+def test_a_workspace_has_a_single_run_in_progress(status):
+    """A second run is refused while one is at any step."""
+    run = factories.MigrationRunFactory(status=status)
+    with pytest.raises(ValidationError, match="already in progress"):
+        factories.MigrationRunFactory(workspace=run.workspace)
+
+
+def test_a_workspace_keeps_every_succeeded_run():
+    """A success that proves wrong stays as history beside the next one."""
+    first = factories.MigrationRunFactory(status=MigrationRun.Status.SUCCESS)
+    second = factories.MigrationRunFactory(
+        workspace=first.workspace, status=MigrationRun.Status.SUCCESS
+    )
+    assert first.workspace.current_migration_run() == second
+
+
+def test_current_migration_run_shows_the_run_in_progress_first():
+    """In progress, else the latest run. A cleared run is not shown."""
+    workspace = factories.WorkspaceFactory()
+    cleared = factories.MigrationRunFactory(
+        workspace=workspace, status=MigrationRun.Status.CLEARED
+    )
+    assert workspace.current_migration_run() is None
+
+    in_progress = factories.MigrationRunFactory(
+        workspace=workspace, status=MigrationRun.Status.PROCESSING
+    )
+    failed = factories.MigrationRunFactory(
+        workspace=workspace, status=MigrationRun.Status.FAILURE
+    )
+    assert workspace.current_migration_run() == in_progress
+
+    in_progress.status = MigrationRun.Status.SUCCESS
+    in_progress.save()
+    assert workspace.current_migration_run() == failed
+
+    failed.clear()
+    assert workspace.current_migration_run() == in_progress
+    assert cleared not in MigrationRun.objects.by_relevance()
+
+
+def test_current_migration_run_costs_one_query(django_assert_num_queries):
+    """The displayed run is read in a single query."""
+    run = factories.MigrationRunFactory(status=MigrationRun.Status.FAILURE)
+    with django_assert_num_queries(1):
+        assert run.workspace.current_migration_run() == run
+
+
+def test_a_list_of_workspaces_reads_its_runs_in_one_query(
+    django_assert_num_queries,
+):
+    """The prefetch serves current_migration_run without a query per workspace."""
+    shown = {}
+    for status in MigrationRun.Status:
+        run = factories.MigrationRunFactory(status=status)
+        shown[run.workspace_id] = None if status == "CLEARED" else run
+    shown[factories.WorkspaceFactory().pk] = None
+
+    with django_assert_num_queries(2):
+        workspaces = list(
+            Workspace.objects.prefetch_related(prefetch_migration_runs_by_relevance())
+        )
+        assert {
+            workspace.pk: workspace.current_migration_run() for workspace in workspaces
+        } == shown
+
+
+def test_starting_a_run_records_who_started_it_and_where():
+    """The run starts PENDING, with its user and its destination."""
+    workspace = factories.WorkspaceFactory()
+    user = factories.UserFactory()
+    run = MigrationRun.start(workspace, "drive", user=user)
+    assert run.status == MigrationRun.Status.PENDING
+    assert run.user == user
+    assert run.destination == "drive"
+
+
+def test_a_migrated_workspace_is_not_started_again():
+    """Starting again needs force, and keeps the succeeded run."""
+    succeeded = factories.MigrationRunFactory(status=MigrationRun.Status.SUCCESS)
+    workspace = succeeded.workspace
+
+    with pytest.raises(ValidationError, match="already migrated"):
+        MigrationRun.start(workspace, "drive")
+
+    forced = MigrationRun.start(workspace, "drive", force=True)
+    succeeded.refresh_from_db()
+    assert succeeded.status == MigrationRun.Status.SUCCESS
+    assert workspace.current_migration_run() == forced
+
+
+def test_a_failed_workspace_can_be_started_again():
+    """Only a success needs force."""
+    failed = factories.MigrationRunFactory(status=MigrationRun.Status.FAILURE)
+    retry = MigrationRun.start(failed.workspace, "drive")
+    assert failed.workspace.current_migration_run() == retry
+
+
+def test_starting_while_a_run_is_in_progress_is_refused():
+    """Even forced, a second run cannot start beside one in progress."""
+    running = factories.MigrationRunFactory(status=MigrationRun.Status.PROCESSING)
+    with pytest.raises(ValidationError, match="already in progress"):
+        MigrationRun.start(running.workspace, "drive", force=True)
+
+
+@pytest.mark.parametrize("status", list(MigrationRun.Status))
+def test_clearing_a_run_hides_it_from_the_workspace(status):
+    """Whatever its outcome, a cleared run is kept but no longer displayed."""
+    run = factories.MigrationRunFactory(status=status)
+    run.clear()
+    run.refresh_from_db()
+    assert run.status == MigrationRun.Status.CLEARED
+    assert run.workspace.current_migration_run() is None
+
+
+def test_a_run_builds_the_failed_files_csv_of_its_own_errors():
+    """The CSV comes from the run's errors, not the workspace's."""
+    run = factories.MigrationRunFactory(
+        download_errors=[{"id": "1", "name": "a.pdf", "path": "d/a.pdf", "error": "x"}],
+        upload_errors=[{"destination": "gone", "path": "d/b.pdf", "error": "too_big"}],
+    )
+    rows = run.get_failed_files_csv("Resana").lstrip("\ufeff").splitlines()
+    assert rows[1].startswith("d/a.pdf;a.pdf;Récupération depuis Resana;")
+    assert rows[2] == "d/b.pdf;b.pdf;Envoi vers gone;Fichier refusé par gone;too_big"
+    assert run.workspace.get_failed_files_csv("Resana") is None
