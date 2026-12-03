@@ -13,7 +13,7 @@ class Migration(migrations.Migration):
                 condition=models.Q(
                     (
                         "status__in",
-                        ["PENDING", "FETCHING", "FETCHED", "PUSHING", "PUSHED"],
+                        ["PENDING", "PROCESSING"],
                     )
                 ),
                 fields=("workspace",),

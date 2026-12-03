@@ -31,9 +31,9 @@ FAILED_FILES_CSV_HEADER = ["Chemin", "Nom du fichier", "Étape", "Motif", "Code"
 
 DOWNLOAD_FAILED_CODE = "download_failed"
 
-# MigrationRun statuses of a run not finished yet, in step order. Kept at
-# module level so the unique constraint in MigrationRun.Meta can use it.
-RUN_IN_PROGRESS_STATUSES = ["PENDING", "FETCHING", "FETCHED", "PUSHING", "PUSHED"]
+# MigrationRun statuses of a run not finished yet. Kept at module level so
+# the unique constraint in MigrationRun.Meta can use it.
+RUN_IN_PROGRESS_STATUSES = ["PENDING", "PROCESSING"]
 
 # Attribute filled by prefetch_migration_runs_by_relevance.
 RUNS_BY_RELEVANCE_ATTR = "migration_runs_by_relevance"
@@ -340,17 +340,16 @@ class MigrationRunQuerySet(models.QuerySet):
 class MigrationRun(BaseModel):
     """One migration attempt of a workspace, towards a single destination.
 
-    The migration process sets the status as it moves through its steps:
-    PENDING, FETCHING, FETCHED, PUSHING, PUSHED, then SUCCESS or FAILURE.
-    CLEARED hides a run from the workspace and keeps it as history.
+    The migration process sets the status: PENDING until it picks the run
+    up, PROCESSING while it migrates, then SUCCESS or FAILURE. No finer
+    steps: the migration is moving from downloading everything then uploading
+    to a per-file process. CLEARED hides a run from the workspace and keeps
+    it as history.
     """
 
     class Status(models.TextChoices):
         PENDING = "PENDING"
-        FETCHING = "FETCHING"
-        FETCHED = "FETCHED"
-        PUSHING = "PUSHING"
-        PUSHED = "PUSHED"
+        PROCESSING = "PROCESSING"
         SUCCESS = "SUCCESS"
         FAILURE = "FAILURE"
         CLEARED = "CLEARED"
@@ -363,7 +362,8 @@ class MigrationRun(BaseModel):
         on_delete=models.CASCADE,
         related_name="migration_runs",
     )
-    # Who started this run. Workspace.migration_user only keeps the last one.
+    # Who started this run. Replaces Workspace.migration_user, which only keeps
+    # the last one and goes away with the other run columns of Workspace.
     user = models.ForeignKey(
         "User",
         on_delete=models.SET_NULL,

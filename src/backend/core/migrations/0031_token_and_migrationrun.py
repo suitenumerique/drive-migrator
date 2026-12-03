@@ -47,10 +47,7 @@ class Migration(migrations.Migration):
                     models.CharField(
                         choices=[
                             ("PENDING", "Pending"),
-                            ("FETCHING", "Fetching"),
-                            ("FETCHED", "Fetched"),
-                            ("PUSHING", "Pushing"),
-                            ("PUSHED", "Pushed"),
+                            ("PROCESSING", "Processing"),
                             ("SUCCESS", "Success"),
                             ("FAILURE", "Failure"),
                             ("CLEARED", "Cleared"),

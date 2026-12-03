@@ -255,7 +255,7 @@ def test_current_migration_run_shows_the_run_in_progress_first():
     assert workspace.current_migration_run() is None
 
     in_progress = factories.MigrationRunFactory(
-        workspace=workspace, status=MigrationRun.Status.PUSHING
+        workspace=workspace, status=MigrationRun.Status.PROCESSING
     )
     failed = factories.MigrationRunFactory(
         workspace=workspace, status=MigrationRun.Status.FAILURE
@@ -330,7 +330,7 @@ def test_a_failed_workspace_can_be_started_again():
 
 def test_starting_while_a_run_is_in_progress_is_refused():
     """Even forced, a second run cannot start beside one in progress."""
-    running = factories.MigrationRunFactory(status=MigrationRun.Status.FETCHING)
+    running = factories.MigrationRunFactory(status=MigrationRun.Status.PROCESSING)
     with pytest.raises(ValidationError, match="already in progress"):
         MigrationRun.start(running.workspace, "drive", force=True)
 
