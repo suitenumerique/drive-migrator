@@ -170,8 +170,18 @@ def test_sync_administered_organizations_upserts_and_drops_stale_links(settings)
         token_manager.return_value.get_session_id.return_value = "sess"
         token_manager.return_value.get_csrf_token.return_value = "csrf"
         members.return_value.get_administered_organizations.return_value = [
-            {"id": 12, "name": "Caf&eacute;", "type": "licence"},
-            {"id": "13", "name": "New", "type": "licence"},
+            {
+                "id": 12,
+                "name": "Caf&eacute;",
+                "type": "licence",
+                "profilDroitLibelle": "Administrateur",
+            },
+            {
+                "id": "13",
+                "name": "New",
+                "type": "licence",
+                "profilDroitCode": "ADMINISTRATEUR",
+            },
         ]
         SourceManager().sync_administered_organizations(user)
 
@@ -221,6 +231,28 @@ def test_sync_administered_organizations_keeps_only_administrators(settings):
     assert list(
         Organization.objects.filter(admins=user).values_list("source_id", flat=True)
     ) == ["12"]
+
+
+def test_sync_administered_organizations_refuses_entries_without_a_role(settings):
+    """Without a role field nothing tells an admin from an ambassador: refuse."""
+    settings.RESANA_WEB_ENDPOINT = "https://resana.example"
+    settings.SOURCE_BACKEND = RESANA_BACKEND
+    user = UserFactory()
+    organization = OrganizationFactory(source_id="12")
+    organization.admins.add(user)
+
+    with patch("core.sources.resana.backend.ResanaTokenManager"), patch(
+        "core.sources.resana.backend.ResanaMembersClient"
+    ) as members:
+        members.return_value.get_administered_organizations.return_value = [
+            {"id": "12", "name": "No role", "type": "licence"},
+            {"id": "13", "name": "Admin", "profilDroitLibelle": "Administrateur"},
+        ]
+        SourceManager().sync_administered_organizations(user)
+
+    assert list(
+        Organization.objects.filter(admins=user).values_list("source_id", flat=True)
+    ) == ["13"]
 
 
 def test_sync_administered_organizations_keeps_admins_when_the_portal_fails(settings):

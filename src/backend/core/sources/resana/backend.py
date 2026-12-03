@@ -234,17 +234,21 @@ _ADMIN_ORG_ROLE_LABELS = {"administrateur"}
 _ADMIN_ORG_ROLE_CODES = {"ADMINISTRATEUR"}
 
 
-def _organization_admin_role(entry: dict) -> bool | None:
-    """True when the entry is an organisation Administrateur.
+def _is_organization_admin(entry: dict) -> bool:
+    """True only when the entry says it is an organisation Administrateur.
 
     Interstis getPerimetre also returns Ambassadeur and Animateur
-    d'organisation. The documented sample has no role key; None means we
-    cannot tell and the caller must keep the row.
+    d'organisation. An entry without a role field is refused: admins can
+    read the name and email of every animator of the organization, so
+    that access is never granted on a guess.
     """
     label = str(entry.get("profilDroitLibelle") or entry.get("role") or "").strip()
     code = str(entry.get("profilDroitCode") or entry.get("droit") or "").strip()
     if not label and not code:
-        return None
+        logger.warning(
+            "getPerimetre entry %s has no role field; refused", entry.get("id")
+        )
+        return False
     return (
         label.casefold() in _ADMIN_ORG_ROLE_LABELS
         or code.upper() in _ADMIN_ORG_ROLE_CODES
@@ -356,25 +360,17 @@ class ResanaSourceBackend(AbstractSourceBackend):
         """Organizations `user` administers, read from portal getPerimetre.
 
         getPerimetre also returns Ambassadeur and Animateur d'organisation
-        entries. They are dropped when the entries carry a role field. The
-        documented sample has none: then nothing tells the roles apart, so
-        every entry is kept and a warning is logged.
+        entries. Only entries whose role field says Administrateur are kept;
+        an entry without a role field is refused and a warning is logged.
 
         The ids are portal numeric ids, hence `portal_organization_ids`.
         """
         self._user = user
         ResanaTokenManager(user).ensure_offline_token()
         entries = self._get_members_client().get_administered_organizations()
-        can_filter = any(
-            _organization_admin_role(entry) is not None for entry in entries
-        )
-        if entries and not can_filter:
-            logger.warning(
-                "getPerimetre entries have no role field; keeping all organisations"
-            )
         organizations = []
         for entry in entries:
-            if can_filter and not _organization_admin_role(entry):
+            if not _is_organization_admin(entry):
                 continue
             source_id = _portal_entry_id(entry)
             if source_id is None:

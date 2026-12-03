@@ -21,7 +21,9 @@ def test_synchronize_does_not_refresh_administered_organizations():
     client.force_login(factories.UserFactory())
 
     with (
-        patch("core.api.views.synchronize.SourceManager.synchronize") as sync_workspaces,
+        patch(
+            "core.api.views.synchronize.SourceManager.synchronize"
+        ) as sync_workspaces,
         patch(
             "core.api.views.synchronize.SourceManager.sync_administered_organizations"
         ) as sync_organizations,
