@@ -281,7 +281,14 @@ class SourceManager:
                 workspace.title = source_ws.title
                 # Absent means the payload did not name an organization. Leave a
                 # previous link in place: the GED list often omits the field.
-                if source_ws.organization_id:
+                # A link set by the org sync (portal namespace) also wins: the
+                # GED id would create a second row and move the space out of
+                # the admin's organization.
+                portal_linked = (
+                    workspace.organization is not None
+                    and workspace.organization.portal_id
+                )
+                if source_ws.organization_id and not portal_linked:
                     workspace.organization = Organization.from_external_id(
                         source_ws.organization_id,
                         source_ws.organization_name,
@@ -347,7 +354,11 @@ class SourceManager:
         has already checked they administer it.
         """
         backend = self.get_backend()
-        entries = backend.get_organization_workspaces(user, organization_id)
+        # The source knows the organization by its portal id when one is
+        # stored; source_id may be a GED uuid or an id set by hand.
+        stored = Organization.objects.filter(source_id=organization_id).first()
+        source_organization_id = (stored and stored.portal_id) or organization_id
+        entries = backend.get_organization_workspaces(user, source_organization_id)
         now = timezone.now()
         synced = 0
         with transaction.atomic():

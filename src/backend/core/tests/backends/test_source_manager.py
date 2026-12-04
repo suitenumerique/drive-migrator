@@ -134,6 +134,25 @@ def test_synchronize_creates_the_organization_when_the_source_names_it():
     assert attached.organization.name == "Mairie"
 
 
+@pytest.mark.django_db
+@override_settings(SOURCE_BACKEND=ORG_SOURCE_PATH)
+def test_synchronize_keeps_the_organization_set_by_the_org_sync():
+    """A GED organization id does not replace a link stored from the portal."""
+    user = UserFactory()
+    portal_organization = OrganizationFactory(source_id="42", portal_id="42")
+    workspace = Workspace.objects.create(
+        source_id="ws-org",
+        title="With org",
+        source_type="fake",
+        organization=portal_organization,
+    )
+
+    SourceManager().synchronize(user)
+
+    workspace.refresh_from_db()
+    assert workspace.organization == portal_organization
+
+
 class _AdminOrgSource(AbstractSourceBackend):
     source_type = "fake"
     label = "Fake"

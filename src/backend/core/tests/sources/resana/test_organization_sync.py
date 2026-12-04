@@ -608,6 +608,25 @@ def test_portal_sync_keeps_the_portal_id_of_a_stored_organization(settings):
     assert organization.last_sync is not None
 
 
+def test_portal_sync_reads_the_portal_by_its_portal_id(settings, monkeypatch):
+    """An organization keyed by a GED uuid is listed on the portal by portal_id."""
+    settings.RESANA_WEB_ENDPOINT = "https://resana.example"
+    settings.SOURCE_BACKEND = RESANA_BACKEND
+    organization = OrganizationFactory(source_id="03-01-abc", portal_id="42")
+    members = MagicMock()
+    members.return_value.get_organization_workspaces.return_value = []
+    monkeypatch.setattr(
+        "core.sources.resana.backend.ResanaTokenManager", MagicMock()
+    )
+    monkeypatch.setattr("core.sources.resana.backend.ResanaMembersClient", members)
+
+    SourceManager().sync_organization_workspaces(UserFactory(), "03-01-abc")
+
+    members.return_value.get_organization_workspaces.assert_called_once_with("42")
+    organization.refresh_from_db()
+    assert organization.last_sync is not None
+
+
 def test_member_calls_keep_the_request_retry_cap(settings):
     """Member lists fetched in worker threads still honour limited_retries()."""
     settings.RESANA_WEB_ENDPOINT = "https://resana.example"
