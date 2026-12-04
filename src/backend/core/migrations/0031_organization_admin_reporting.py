@@ -83,7 +83,7 @@ class Migration(migrations.Migration):
                     "source_id",
                     models.CharField(
                         help_text=(
-                            "Opaque identifier of the organization on the source "
+                            "Primary identifier of the organization on the source "
                             "platform, exposed as id by the admin API."
                         ),
                         max_length=256,
@@ -95,8 +95,9 @@ class Migration(migrations.Migration):
                     models.CharField(
                         blank=True,
                         help_text=(
-                            "Numeric identifier of this organization on the Resana "
-                            "portal. Empty when only a GED id is known."
+                            "Optional second identifier when the source has two "
+                            "namespaces (numeric portal vs GED uuid). Empty when "
+                            "only source_id is known."
                         ),
                         max_length=256,
                         null=True,
