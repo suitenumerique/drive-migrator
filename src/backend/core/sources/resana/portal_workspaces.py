@@ -21,7 +21,7 @@ def fetch_members(members_client, portal_ids: list[str]) -> dict[str, list | Non
     Not parallel: _fetch_raw_members() first places the space in the shared
     portal session (consulter/{slug}), so concurrent calls could read the
     members of another space. If a large organization outlasts the request
-    timeout, move the refresh to an asynchronous task.
+    timeout, move the refresh to a Celery task.
     """
     members_by_id = {}
     for portal_id in dict.fromkeys(portal_ids):

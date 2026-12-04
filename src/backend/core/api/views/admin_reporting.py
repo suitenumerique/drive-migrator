@@ -160,6 +160,9 @@ class AdminOrganizationSynchronizeAPIView(APIView):
         try:
             # Runs inside the web request: retrying a hanging source would
             # outlast the server's timeout, so each API call is tried once.
+            # Member lists are fetched one after the other: if a large
+            # organization makes this refresh time out, move it to a Celery
+            # task instead of parallelizing the portal calls.
             with limited_retries(max_attempts=1):
                 SourceManager().sync_organization_workspaces(
                     request.user, organization.source_id
