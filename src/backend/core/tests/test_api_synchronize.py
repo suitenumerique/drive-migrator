@@ -14,6 +14,28 @@ from core.retrying_session import RetryingSession
 pytestmark = pytest.mark.django_db
 
 
+def test_synchronize_does_not_refresh_administered_organizations():
+    """Organization membership is refreshed by the admin route, not this one."""
+    FeatureFlag.objects.create(name=FeatureFlag.Name.READ_ONLY_MODE, is_active=False)
+    client = APIClient()
+    client.force_login(factories.UserFactory())
+
+    with (
+        patch(
+            "core.api.views.synchronize.SourceManager.synchronize"
+        ) as sync_workspaces,
+        patch(
+            "core.api.views.synchronize.SourceManager.sync_administered_organizations"
+        ) as sync_organizations,
+        patch("core.api.views.synchronize.posthog_capture"),
+    ):
+        response = client.get("/api/v1.0/synchronize/")
+
+    assert response.status_code == 200
+    sync_workspaces.assert_called_once()
+    sync_organizations.assert_not_called()
+
+
 def test_synchronize_captures_workspaces_counts():
     """A sync emits workspaces_synchronized with counts as person properties."""
     FeatureFlag.objects.create(name=FeatureFlag.Name.READ_ONLY_MODE, is_active=False)

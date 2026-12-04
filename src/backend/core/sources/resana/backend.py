@@ -14,9 +14,16 @@ from core.backends.source import (
     AbstractSourceBackend,
     SourceFile,
     SourceFolder,
+    SourceOrganization,
     SourceWorkspace,
 )
+from core.models import Workspace
 from core.sources.resana.interstis_client import InterstisClient
+from core.sources.resana.portal_workspaces import (
+    PORTAL_SOURCE_PREFIX,
+    canonical_portal_workspace,
+    fetch_members,
+)
 from core.sources.resana.resana_lock_client import (
     ResanaChildDroitError,
     ResanaLockClient,
@@ -167,9 +174,92 @@ _FINALIZE_EXPORT_EXCEPTIONS = (
 )
 
 
+def _portal_workspace_maps_from_listings(
+    *listings,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Return slug→uuid and uuid→slug from portal workspace lists.
+
+    Interstis D6 does not return GED uuids. listerMesEspaces does, but only
+    for spaces the user is a member of (including locked ones).
+    """
+    uuid_by_slug = {}
+    for listing in listings:
+        if not isinstance(listing, list):
+            continue
+        for item in listing:
+            if not isinstance(item, dict):
+                continue
+            slug = item.get("slug")
+            uuid = item.get("uuid")
+            if slug and uuid:
+                uuid_by_slug[str(slug)] = str(uuid)
+    slug_by_uuid = {uuid: slug for slug, uuid in uuid_by_slug.items()}
+    return uuid_by_slug, slug_by_uuid
+
+
+def _portal_workspace_maps(members_client) -> tuple[dict[str, str], dict[str, str]]:
+    """Slug→uuid and uuid→slug for the spaces the signed-in user belongs to.
+
+    A failed listing is logged and skipped, never raised: the maps only
+    decide whether a row gets its GED uuid now or a `portal:` placeholder
+    that the next animator sync adopts. Losing them must not fail the sync.
+    """
+    listings = []
+    for getter in (
+        members_client.get_workspaces,
+        members_client.get_locked_workspaces,
+    ):
+        try:
+            listings.append(getter())
+        except (
+            requests.RequestException,
+            ValueError,
+            TypeError,
+            AttributeError,
+            KeyError,
+        ):
+            logger.warning(
+                "Could not list portal workspaces for uuid mapping",
+                exc_info=True,
+            )
+    return _portal_workspace_maps_from_listings(*listings)
+
+
+def _portal_is_locked(raw: dict) -> bool:
+    """True when gererPerimetresInformations reports figer=1."""
+    return raw.get("figer") in (1, "1", True)
+
+
+_ADMIN_ORG_ROLE_LABELS = {"administrateur"}
+_ADMIN_ORG_ROLE_CODES = {"ADMINISTRATEUR"}
+
+
+def _is_organization_admin(entry: dict) -> bool:
+    """True only when the entry says it is an organisation Administrateur.
+
+    Interstis getPerimetre also returns Ambassadeur and Animateur
+    d'organisation. An entry without a role field is refused: admins can
+    read the name and email of every animator of the organization, so
+    that access is never granted on a guess.
+    """
+    label = str(entry.get("profilDroitLibelle") or entry.get("role") or "").strip()
+    code = str(entry.get("profilDroitCode") or entry.get("droit") or "").strip()
+    if not label and not code:
+        logger.warning(
+            "getPerimetre entry %s has no role field; refused", entry.get("id")
+        )
+        return False
+    return (
+        label.casefold() in _ADMIN_ORG_ROLE_LABELS
+        or code.upper() in _ADMIN_ORG_ROLE_CODES
+    )
+
+
 class ResanaSourceBackend(AbstractSourceBackend):
     source_type = "resana"
     label = "Resana"
+    portal_organization_ids = True
+    lists_administered_organizations = True
 
     def __init__(self):
         self._user = None
@@ -230,10 +320,9 @@ class ResanaSourceBackend(AbstractSourceBackend):
             for ws in members_client.get_workspaces_with_role()
             if ws["role_code"] == GESTIONNAIRE_CODE
         }
+        portal_listing = members_client.get_workspaces()
         manager_uuids = {
-            ws["uuid"]
-            for ws in members_client.get_workspaces()
-            if ws["slug"] in manager_slugs
+            ws["uuid"] for ws in portal_listing if ws["slug"] in manager_slugs
         }
         raw_workspaces = client.get_workspaces()
         unresolved_uuids = {
@@ -245,6 +334,7 @@ class ResanaSourceBackend(AbstractSourceBackend):
             members_client, unresolved_uuids
         )
 
+        _, slug_by_uuid = _portal_workspace_maps_from_listings(portal_listing)
         workspaces = []
         for ws in raw_workspaces:
             name = html.unescape(ws["name"])
@@ -253,8 +343,148 @@ class ResanaSourceBackend(AbstractSourceBackend):
                     continue
             elif ws["uuid"] not in manager_uuids:
                 continue
-            workspaces.append(SourceWorkspace(id=ws["uuid"], title=name, raw_data=ws))
+            organization_id, organization_name = _shared_organization(ws)
+            workspaces.append(
+                SourceWorkspace(
+                    id=ws["uuid"],
+                    title=name,
+                    raw_data=ws,
+                    organization_id=organization_id,
+                    organization_name=organization_name,
+                    portal_id=slug_by_uuid.get(ws["uuid"]),
+                )
+            )
         return workspaces
+
+    def get_administered_organizations(self, user) -> list[SourceOrganization]:
+        """Organizations `user` administers, read from portal getPerimetre.
+
+        getPerimetre also returns Ambassadeur and Animateur d'organisation
+        entries. Only entries whose role field says Administrateur are kept;
+        an entry without a role field is refused and a warning is logged.
+
+        The ids are portal numeric ids, hence `portal_organization_ids`.
+        """
+        self._user = user
+        ResanaTokenManager(user).ensure_offline_token()
+        entries = self._get_members_client().get_administered_organizations()
+        organizations = []
+        for entry in entries:
+            if not _is_organization_admin(entry):
+                continue
+            source_id = _portal_entry_id(entry)
+            if source_id is None:
+                continue
+            organizations.append(
+                SourceOrganization(
+                    id=source_id,
+                    name=_portal_organization_name(entry, ""),
+                )
+            )
+        return organizations
+
+    def get_organization_workspaces(
+        self, user, organization_id: str
+    ) -> list[SourceWorkspace]:
+        """Every shared space of the organization, from the portal (Interstis D6).
+
+        D6 returns spaces the admin is not a member of, but only their portal
+        id, not the GED uuid that synchronize() and the migration use. The
+        uuid is looked up in the user's own portal listings; a space missing
+        there gets the id `portal:<portal id>`, a placeholder the animator
+        sync adopts later (see portal_workspaces).
+
+        Member lists are fetched one after the other. A failed member call leaves
+        `members` out of raw_data so the stored list is kept; an empty list
+        is a real answer and replaces it.
+        """
+        self._user = user
+        ResanaTokenManager(user).ensure_offline_token()
+        members_client = self._get_members_client()
+        entries = members_client.get_organization_workspaces(organization_id)
+        uuid_by_slug, _ = _portal_workspace_maps(members_client)
+        entries = [
+            (portal_id, entry)
+            for entry in entries
+            if (portal_id := _portal_entry_id(entry)) is not None
+        ]
+        members_by_id = fetch_members(
+            members_client, [portal_id for portal_id, _ in entries]
+        )
+        workspaces = []
+        for portal_id, entry in entries:
+            title = html.unescape(str(entry.get("nom") or portal_id))
+            ged_uuid = uuid_by_slug.get(portal_id)
+            raw = {
+                "portal_id": portal_id,
+                "uuid": ged_uuid,
+                "figer": entry.get("figer"),
+            }
+            if members_by_id.get(portal_id) is not None:
+                raw["members"] = members_by_id[portal_id]
+            workspaces.append(
+                SourceWorkspace(
+                    id=ged_uuid or f"{PORTAL_SOURCE_PREFIX}{portal_id}",
+                    title=title,
+                    organization_id=organization_id,
+                    portal_id=portal_id,
+                    raw_data=raw,
+                )
+            )
+        return workspaces
+
+    def find_workspace(self, source_ws: SourceWorkspace) -> Workspace | None:
+        """Reuse the row an org sync stored for this space, placeholder included."""
+        if not source_ws.portal_id:
+            return super().find_workspace(source_ws)
+        return canonical_portal_workspace(source_ws.portal_id, source_ws.id)
+
+    def upsert_organization_workspace(
+        self, organization, source_ws: SourceWorkspace
+    ) -> Workspace | None:
+        """Store one portal space on its single row, keyed by portal_id.
+
+        canonical_portal_workspace() picks the row (GED row, placeholder, or
+        none) and merges duplicates, so this must run in a transaction, which
+        sync_organization_workspaces() provides. The GED uuid replaces a
+        placeholder source_id as soon as it is known, never the reverse.
+        is_source_locked mirrors the portal figer flag on every refresh.
+        """
+        portal_id = source_ws.portal_id or source_ws.raw_data.get("portal_id")
+        if not portal_id and source_ws.id.startswith(PORTAL_SOURCE_PREFIX):
+            portal_id = source_ws.id.removeprefix(PORTAL_SOURCE_PREFIX)
+        if not portal_id:
+            logger.warning("Skipping a portal workspace with no id")
+            return None
+        ged_uuid = source_ws.raw_data.get("uuid")
+        placeholder = f"{PORTAL_SOURCE_PREFIX}{portal_id}"
+        workspace = canonical_portal_workspace(portal_id, ged_uuid)
+        if workspace is None:
+            workspace = Workspace(
+                portal_id=portal_id,
+                source_id=ged_uuid or placeholder,
+                source_type=self.source_type,
+                title=source_ws.title,
+                organization=organization,
+            )
+        workspace.portal_id = portal_id
+        workspace.title = source_ws.title
+        workspace.organization = organization
+        if not workspace.source_type:
+            workspace.source_type = self.source_type
+        if ged_uuid:
+            workspace.source_id = ged_uuid
+        elif not workspace.source_id:
+            workspace.source_id = placeholder
+        workspace.is_source_locked = _portal_is_locked(source_ws.raw_data)
+        # Absent means the member call failed. Keep the stored list.
+        # A returned list, including an empty one, is the new value.
+        if "members" in source_ws.raw_data and isinstance(
+            source_ws.raw_data["members"], list
+        ):
+            workspace.members = source_ws.raw_data["members"]
+        workspace.save()
+        return workspace
 
     @staticmethod
     def _get_managed_locked_workspace_uuids(
@@ -710,3 +940,39 @@ class ResanaSourceBackend(AbstractSourceBackend):
                 )
             )
         return folder
+
+
+def _shared_organization(workspace: dict) -> tuple[str | None, str]:
+    """Return the organization id and name carried by a GED workspace.
+
+    Personal spaces are never attached. The field is optional and may be a
+    string id or an object with id/uuid and name/nom.
+    """
+    if workspace.get("isPersonalWorkspace"):
+        return None, ""
+    raw = workspace.get("organization")
+    if isinstance(raw, str) and raw:
+        return raw, ""
+    if isinstance(raw, dict):
+        org_id = raw.get("id") or raw.get("uuid")
+        if org_id:
+            name = raw.get("name") or raw.get("nom") or ""
+            return str(org_id), html.unescape(str(name)) if name else ""
+    return None, ""
+
+
+def _portal_entry_id(entry: dict) -> str | None:
+    """The portal id of an entry as a string, or None (logged) when missing."""
+    raw = entry.get("id")
+    if raw in (None, ""):
+        logger.warning("Skipping a portal entry with no id")
+        return None
+    return str(raw)
+
+
+def _portal_organization_name(entry: dict, fallback: str) -> str:
+    """The entry's name with HTML entities decoded (the portal escapes them)."""
+    name = entry.get("name")
+    if not name:
+        return fallback
+    return html.unescape(str(name))
