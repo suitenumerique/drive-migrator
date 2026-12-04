@@ -839,6 +839,27 @@ def test_managers_lists_members_and_marks_connected_ones(client, managers_url):
 
 
 @reporting
+def test_managers_counts_a_repeated_email_once_like_the_list(client, managers_url):
+    """The modal's connected_count matches the list for a repeated email."""
+    user = factories.UserFactory()
+    client.force_login(user)
+    org = factories.OrganizationFactory()
+    org.admins.add(user)
+    member = {"name": "Martin", "firstName": "Claire", "email": "claire@dgad.gouv.fr"}
+    workspace = factories.WorkspaceFactory(
+        organization=org,
+        members=[member, {**member, "email": "Claire@dgad.gouv.fr"}],
+    )
+    factories.UserFactory(email="claire@dgad.gouv.fr").workspaces.add(workspace)
+
+    modal = client.get(managers_url(workspace)).json()
+    row = client.get(WORKSPACES, {"organization": org.source_id}).json()["results"][0]
+
+    assert modal["connected_count"] == 1
+    assert row["connected_count"] == 1
+
+
+@reporting
 def test_managers_rejects_a_foreign_workspace(client, managers_url):
     """A workspace from another organization is hidden from this admin."""
     user = factories.UserFactory()

@@ -98,8 +98,17 @@ class AdminManagersSerializer(serializers.Serializer):  # pylint: disable=abstra
         return self._rows
 
     def get_connected_count(self, workspace):
-        """How many members have a user account linked to this workspace."""
-        return sum(1 for row in self._cached_rows(workspace) if row["connected"])
+        """How many distinct member emails have an account linked to this workspace.
+
+        Counted like the list's connected_count: a repeated email counts once.
+        """
+        return len(
+            {
+                row["email"].lower()
+                for row in self._cached_rows(workspace)
+                if row["connected"]
+            }
+        )
 
     def get_managers_count(self, workspace):
         """How many members the source listed on this workspace."""
