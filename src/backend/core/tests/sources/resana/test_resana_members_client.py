@@ -4,6 +4,7 @@ The access token, PHPSESSID and CSRF token are all sourced from the resana-migra
 bridge response (see ResanaTokenManager), not scraped from JWT claims or HTML pages.
 """
 
+from concurrent.futures import ThreadPoolExecutor  # pylint: disable=no-name-in-module
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -730,3 +731,22 @@ def test_list_workspace_members_is_retried_on_server_error(base_request):
 
     assert not _real_client().list_workspace_members(SLUG)
     assert base_request.call_count == 3
+
+
+def test_each_worker_thread_gets_its_own_session_with_the_same_credentials():
+    """Worker threads do not share the requests.Session of the building thread."""
+    client = _real_client()
+    seen = []
+
+    def grab():
+        seen.append((client.session, client.session))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pool.submit(grab).result()
+
+    worker_session, again = seen[0]
+    assert worker_session is again
+    assert worker_session is not client.session
+    assert worker_session.cookies.get("PHPSESSID") == PHP_SESSION_ID
+    assert worker_session.cookies.get("interstis_access") == ACCESS_TOKEN
+    assert worker_session.headers["X-CSRF-TOKEN"] == CSRF_TOKEN

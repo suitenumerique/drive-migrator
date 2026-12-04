@@ -15,9 +15,6 @@ PYTHONPATH=/app
 
 # impress settings
 
-# Admin Resana refresh: how long the admin UI waits for it (seconds).
-ADMIN_ORG_SYNC_TIMEOUT_SECONDS=900
-
 # Migration source/destination
 # Filesystem source + archive (zip) destination require no external API
 # credentials, unlike the Osmose/Resana/Drive backends, so they are the
