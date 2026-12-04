@@ -162,5 +162,13 @@ class Migration(migrations.Migration):
                 unique=True,
             ),
         ),
+        migrations.AddField(
+            model_name="workspace",
+            name="is_source_locked",
+            field=models.BooleanField(
+                default=False,
+                help_text="Whether the source currently reports this workspace as locked.",
+            ),
+        ),
         migrations.RunPython(add_admin_reporting_flag, remove_admin_reporting_flag),
     ]
