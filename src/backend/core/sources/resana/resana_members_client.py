@@ -11,7 +11,6 @@ The PHPSESSID and CSRF token both come from the resana-migrator bridge response
 
 import html
 import re
-import threading
 
 from celery.utils.log import get_task_logger
 
@@ -54,35 +53,11 @@ class ResanaMembersClient:
         base_url: str,
     ):
         self.base_url = base_url
-        self._session = RetryingSession("RESANA", logger)
-        self._session.cookies.set("interstis_access", access_token)
-        self._session.cookies.set("PHPSESSID", session_id)
-        self._session.headers["X-Requested-With"] = "XMLHttpRequest"
-        self._session.headers["X-CSRF-TOKEN"] = csrf_token
-        self._owner_thread = threading.get_ident()
-        self._thread_sessions = threading.local()
-
-    @property
-    def session(self):
-        """The HTTP session of the calling thread.
-
-        requests.Session is not thread-safe, and fetch_members() calls this
-        client from worker threads. Each other thread gets its own session,
-        a copy of the cookies and headers of the one built here.
-        """
-        if threading.get_ident() == self._owner_thread:
-            return self._session
-        session = getattr(self._thread_sessions, "session", None)
-        if session is None:
-            session = RetryingSession("RESANA", logger)
-            session.cookies.update(self._session.cookies)
-            session.headers.update(self._session.headers)
-            self._thread_sessions.session = session
-        return session
-
-    @session.setter
-    def session(self, value):
-        self._session = value
+        self.session = RetryingSession("RESANA", logger)
+        self.session.cookies.set("interstis_access", access_token)
+        self.session.cookies.set("PHPSESSID", session_id)
+        self.session.headers["X-Requested-With"] = "XMLHttpRequest"
+        self.session.headers["X-CSRF-TOKEN"] = csrf_token
 
     def get_administered_organizations(self) -> list[dict]:
         """Return the organizations this session administers.

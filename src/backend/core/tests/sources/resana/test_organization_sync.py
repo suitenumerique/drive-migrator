@@ -628,7 +628,7 @@ def test_portal_sync_reads_the_portal_by_its_portal_id(settings, monkeypatch):
 
 
 def test_member_calls_keep_the_request_retry_cap(settings):
-    """Member lists fetched in worker threads still honour limited_retries()."""
+    """Member list calls still honour limited_retries()."""
     settings.RESANA_WEB_ENDPOINT = "https://resana.example"
     settings.SOURCE_BACKEND = RESANA_BACKEND
     caps = []

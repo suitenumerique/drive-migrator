@@ -394,7 +394,7 @@ class ResanaSourceBackend(AbstractSourceBackend):
         there gets the id `portal:<portal id>`, a placeholder the animator
         sync adopts later (see portal_workspaces).
 
-        Member lists are fetched in parallel. A failed member call leaves
+        Member lists are fetched one after the other. A failed member call leaves
         `members` out of raw_data so the stored list is kept; an empty list
         is a real answer and replaces it.
         """

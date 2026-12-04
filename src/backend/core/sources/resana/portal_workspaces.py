@@ -5,9 +5,7 @@ id; the animator sync reads the GED, which knows it by uuid. These helpers
 keep one Workspace row per space whichever sync ran first.
 """
 
-import contextvars
 import logging
-from concurrent.futures import ThreadPoolExecutor  # pylint: disable=no-name-in-module
 
 import requests
 
@@ -17,35 +15,23 @@ logger = logging.getLogger(__name__)
 
 PORTAL_SOURCE_PREFIX = "portal:"
 
-# The org sync runs inside a web request: one member call per workspace, one
-# after the other, would outlast the server's timeout on a large organization.
-_MEMBER_FETCH_WORKERS = 8
-
-
 def fetch_members(members_client, portal_ids: list[str]) -> dict[str, list | None]:
-    """Member lists by portal id, fetched in parallel. None when a call failed."""
+    """Member lists by portal id, one call after the other. None when a call failed.
 
-    def fetch(portal_id: str) -> list | None:
+    Not parallel: _fetch_raw_members() first places the space in the shared
+    portal session (consulter/{slug}), so concurrent calls could read the
+    members of another space. If a large organization outlasts the request
+    timeout, move the refresh to an asynchronous task.
+    """
+    members_by_id = {}
+    for portal_id in dict.fromkeys(portal_ids):
         try:
             members = members_client.list_workspace_members(portal_id)
         except (requests.RequestException, ValueError, KeyError, TypeError):
             logger.warning("Could not list members of portal workspace %s", portal_id)
-            return None
-        return members if isinstance(members, list) else None
-
-    unique_ids = list(dict.fromkeys(portal_ids))
-    if not unique_ids:
-        return {}
-    with ThreadPoolExecutor(
-        max_workers=min(_MEMBER_FETCH_WORKERS, len(unique_ids))
-    ) as pool:
-        # Each call gets a copy of the context so limited_retries() and the
-        # request id set by the view still apply inside the worker threads.
-        futures = {
-            portal_id: pool.submit(contextvars.copy_context().run, fetch, portal_id)
-            for portal_id in unique_ids
-        }
-    return {portal_id: future.result() for portal_id, future in futures.items()}
+            members = None
+        members_by_id[portal_id] = members if isinstance(members, list) else None
+    return members_by_id
 
 
 def is_placeholder(workspace: Workspace) -> bool:
