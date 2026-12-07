@@ -30,6 +30,7 @@ import {
 } from '@/core/migrationTarget';
 import { useApi } from '@/hooks/useApi';
 import { FeatureFlags, useFeatureFlags } from '@/hooks/useFeatureFlags';
+import { useMigrationConfig } from '@/hooks/useMigrationConfig';
 
 import './WorkspaceToMigrate.scss';
 
@@ -42,6 +43,7 @@ export const WorkspacesToMigrate = ({
 }) => {
   const { flags } = useFeatureFlags();
   const router = useRouter();
+  const { helpContactEmail } = useMigrationConfig();
   const { t } = useTranslation();
   const { fetchApi } = useApi();
   const [isDownloading, setIsDownloading] = useState(false);
@@ -331,7 +333,13 @@ export const WorkspacesToMigrate = ({
             className="workspaces-to-migrate__alert"
           >
             {t(
-              "Si un espace est en erreur, c'est qu'il y a eu un problème inattendu lors de la migration. Contactez le support pour obtenir de l'aide.",
+              "Si un espace est en erreur, c'est qu'il y a eu un problème inattendu lors de la migration. Contactez le support du Migrateur pour obtenir de l'aide.",
+            )}
+            {helpContactEmail && (
+              <>
+                {' '}
+                <a href={`mailto:${helpContactEmail}`}>{helpContactEmail}</a>
+              </>
             )}
           </Alert>
         )}
