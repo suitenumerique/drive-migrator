@@ -5,7 +5,9 @@ id; the animator sync reads the GED, which knows it by uuid. These helpers
 keep one Workspace row per space whichever sync ran first.
 """
 
+import html
 import logging
+from collections import Counter
 
 from django.db import connection
 
@@ -62,6 +64,67 @@ def merge_placeholder(placeholder: Workspace, canonical: Workspace) -> None:
         canonical.is_source_locked or placeholder.is_source_locked
     )
     placeholder.delete()
+
+
+def portal_entry_title(entry: dict, portal_id: str) -> str:
+    """The space name of a portal entry, HTML entities decoded."""
+    return html.unescape(str(entry.get("nom") or portal_id))
+
+
+def unlinked_ged_uuids(
+    entries: list[tuple[str, dict]],
+    uuid_by_slug: dict[str, str],
+    members_by_id: dict[str, list | None],
+) -> dict[str, str]:
+    """GED uuid by portal id, for spaces whose GED row has no portal id yet.
+
+    Rows stored before portal ids were have none, so an org sync that cannot
+    read the uuid (the admin is not a member) would add a placeholder next
+    to them and the migration history would stay on the GED row. `entries`
+    holds every space of the organization as (portal id, portal entry);
+    only those missing from `uuid_by_slug` are looked up, but every title
+    counts to spot homonyms.
+
+    A migrated space is matched exactly: begin_export() stored its portal id
+    in source_lock_state["slug"]. Otherwise a row matches when it has the
+    same title and one of its users is a member of the space. A title
+    listed twice in `entries`, or a match on two rows, links nothing:
+    a wrong link would show a migration on the wrong space.
+    """
+    unlinked = Workspace.objects.filter(portal_id__isnull=True).exclude(
+        source_id__startswith=PORTAL_SOURCE_PREFIX
+    )
+    titles = {
+        portal_id: portal_entry_title(entry, portal_id) for portal_id, entry in entries
+    }
+    title_counts = Counter(titles.values())
+    found = {}
+    for portal_id, title in titles.items():
+        if portal_id in uuid_by_slug:
+            continue
+        rows = list(unlinked.filter(source_lock_state__slug=portal_id)[:2])
+        emails = {
+            str(member.get("email") or "").lower()
+            for member in members_by_id.get(portal_id) or []
+            if isinstance(member, dict) and member.get("email")
+        }
+        if not rows and title_counts[title] == 1 and emails:
+            rows = [
+                row
+                for row in unlinked.filter(title=title).prefetch_related("user_set")
+                # A row migrated as another portal space is that space.
+                if (row.source_lock_state or {}).get("slug") in (None, portal_id)
+                and any(user.email.lower() in emails for user in row.user_set.all())
+            ]
+        if len(rows) == 1:
+            found[portal_id] = rows[0].source_id
+        elif rows:
+            logger.warning(
+                "Several unlinked workspaces match portal workspace %s; "
+                "linking none",
+                portal_id,
+            )
+    return found
 
 
 def canonical_portal_workspace(portal_id: str, ged_uuid: str | None):

@@ -658,3 +658,94 @@ def test_canonical_portal_workspace_locks_the_portal_id_until_commit():
     with transaction.atomic():
         canonical_portal_workspace("4521", None)
         assert advisory_locks() == before + 1
+
+
+def _sync_organization(monkeypatch, settings, spaces, members_by_id=None):
+    """Run an org sync of organization 12 where the admin belongs to no space."""
+    settings.RESANA_WEB_ENDPOINT = "https://resana.example"
+    settings.SOURCE_BACKEND = RESANA_BACKEND
+    members = MagicMock()
+    members.return_value.get_organization_workspaces.return_value = spaces
+    members.return_value.get_workspaces.return_value = []
+    members.return_value.get_locked_workspaces.return_value = []
+    members.return_value.list_workspace_members.side_effect = lambda portal_id: (
+        members_by_id or {}
+    ).get(portal_id, [])
+    monkeypatch.setattr("core.sources.resana.backend.ResanaTokenManager", MagicMock())
+    monkeypatch.setattr("core.sources.resana.backend.ResanaMembersClient", members)
+    SourceManager().sync_organization_workspaces(UserFactory(), "12")
+
+
+def test_org_sync_links_a_migrated_ged_row_by_its_lock_slug(monkeypatch, settings):
+    """A row migrated before portal ids existed is found by the slug its run stored.
+
+    The placeholder a previous org sync stored is merged into it, so the
+    admin list shows the migration instead of a space never migrated.
+    """
+    ged = WorkspaceFactory(
+        source_id="02-01-abc",
+        source_type="resana",
+        title="Old name",
+        status=Workspace.Status.SUCCESS,
+        source_lock_state={"slug": "4521"},
+    )
+    WorkspaceFactory(source_id="portal:4521", portal_id="4521", source_type="resana")
+
+    _sync_organization(monkeypatch, settings, [{"id": "4521", "nom": "Renamed"}])
+
+    ged.refresh_from_db()
+    assert ged.portal_id == "4521"
+    assert ged.organization.source_id == "12"
+    assert ged.status == Workspace.Status.SUCCESS
+    assert not Workspace.objects.filter(source_id="portal:4521").exists()
+
+
+def test_org_sync_links_a_ged_row_by_title_and_member(monkeypatch, settings):
+    """Without a stored slug, the same title and a member user link the row."""
+    animator = UserFactory(email="Anim@Example.com")
+    ged = WorkspaceFactory(source_id="02-01-abc", source_type="resana", title="Projet")
+    animator.workspaces.add(ged)
+
+    _sync_organization(
+        monkeypatch,
+        settings,
+        [{"id": "4521", "nom": "Projet"}],
+        {"4521": [{"name": "A", "email": "anim@example.com"}]},
+    )
+
+    ged.refresh_from_db()
+    assert ged.portal_id == "4521"
+    assert Workspace.objects.filter(source_type="resana").count() == 1
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["homonym_in_organization", "no_member_user", "migrated_as_another_space"],
+)
+def test_org_sync_links_no_ged_row_when_the_match_is_unsure(
+    monkeypatch, settings, case
+):
+    """A doubtful match stores a placeholder and leaves the GED row as is."""
+    animator = UserFactory(email="anim@example.com")
+    ged = WorkspaceFactory(
+        source_id="02-01-abc",
+        source_type="resana",
+        title="Projet",
+        source_lock_state=(
+            {"slug": "999"} if case == "migrated_as_another_space" else {}
+        ),
+    )
+    animator.workspaces.add(ged)
+    spaces = [{"id": "4521", "nom": "Projet"}]
+    if case == "homonym_in_organization":
+        spaces.append({"id": "4522", "nom": "Projet"})
+    email = "other@example.com" if case == "no_member_user" else "anim@example.com"
+    members_by_id = {
+        portal_id: [{"name": "A", "email": email}] for portal_id in ("4521", "4522")
+    }
+
+    _sync_organization(monkeypatch, settings, spaces, members_by_id)
+
+    ged.refresh_from_db()
+    assert ged.portal_id is None
+    assert Workspace.objects.filter(source_id="portal:4521").exists()

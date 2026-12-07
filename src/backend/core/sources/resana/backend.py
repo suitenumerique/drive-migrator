@@ -23,6 +23,8 @@ from core.sources.resana.portal_workspaces import (
     PORTAL_SOURCE_PREFIX,
     canonical_portal_workspace,
     fetch_members,
+    portal_entry_title,
+    unlinked_ged_uuids,
 )
 from core.sources.resana.resana_lock_client import (
     ResanaChildDroitError,
@@ -429,9 +431,10 @@ class ResanaSourceBackend(AbstractSourceBackend):
         members_by_id = fetch_members(
             members_client, [portal_id for portal_id, _ in entries]
         )
+        uuid_by_slug |= unlinked_ged_uuids(entries, uuid_by_slug, members_by_id)
         workspaces = []
         for portal_id, entry in entries:
-            title = html.unescape(str(entry.get("nom") or portal_id))
+            title = portal_entry_title(entry, portal_id)
             ged_uuid = uuid_by_slug.get(portal_id)
             raw = {
                 "portal_id": portal_id,
