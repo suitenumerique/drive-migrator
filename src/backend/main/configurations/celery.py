@@ -11,7 +11,14 @@ class CeleryMixin:
         environ_name="REDIS_URL",
         environ_prefix=None,
     )
-    CELERY_BROKER_TRANSPORT_OPTIONS = values.DictValue({})
+    # Redis gives an unacknowledged message back to the queue after
+    # visibility_timeout (1 hour by default). The worker reserves the next
+    # export while it runs one: a migration longer than that timeout let a second
+    # worker run that reserved export as well, at the same time.
+    # Keep it above the longest migration.
+    CELERY_BROKER_TRANSPORT_OPTIONS = values.DictValue(
+        {"visibility_timeout": 48 * 60 * 60}
+    )
     CELERY_RESULT_BACKEND = "django-db"
     CELERY_CACHE_BACKEND = "django-cache"
     CELERY_TASK_SERIALIZER = "json"

@@ -18,6 +18,10 @@ and this project adheres to
 - Hide task name columns in the task result admin list #342
 - Search workspaces by the email of their users in the admin #342
 
+### Fixed
+
+- Stop long migrations from running twice at the same time
+
 ## [v0.15.0] - 2026-12-03
 
 ### Added
