@@ -123,6 +123,10 @@ class Organization(BaseModel):
         happen to be equal. A different id stays a second row. An empty name
         does not replace a stored one.
 
+        `from_portal` says the id is a portal id: a new row also stores it as
+        portal_id, and a stored row without one gets it. A GED id is never
+        written to portal_id, where it would block the real portal id.
+
         Two syncs can create the same organization at once: the loser of the
         unique constraint reads the row the winner stored.
         """

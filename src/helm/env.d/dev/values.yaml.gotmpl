@@ -108,3 +108,12 @@ celery:
     pullPolicy: Always
     tag: "latest"
 
+celeryAdminSync:
+  replicas: 1
+  envVars:
+    <<: *commonEnvVars
+  image:
+    repository: localhost:5001/backend
+    pullPolicy: Always
+    tag: "latest"
+

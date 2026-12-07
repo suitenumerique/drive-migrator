@@ -9,7 +9,6 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.module_loading import import_string
 
-from core.backends.organization_sync import release_organization_sync
 from core.models import Organization, Workspace
 
 logger = logging.getLogger(__name__)
@@ -62,6 +61,8 @@ class SourceWorkspace:
     # Set when the source names the organization. Personal spaces leave it empty.
     organization_id: str | None = None
     organization_name: str = ""
+    # Portal numeric id when the source has a second namespace (Resana slug).
+    portal_id: str | None = None
 
 
 def truncate_folder_files(folder: SourceFolder, limit: int) -> bool:
@@ -102,7 +103,14 @@ class AbstractSourceBackend(ABC):
 
     source_type: str  # e.g. "osmose", "filesystem", "resana" — persisted in Workspace.source_type
     label: str  # Human-readable label, e.g. "Osmose" — used in migration mail content
+    # True when the organization ids this backend returns belong to a second
+    # namespace (Resana portal numeric ids, not GED uuids). A new Organization
+    # then also stores the id as portal_id, so both namespaces find one row.
     portal_organization_ids: bool = False
+    # True when get_administered_organizations() reads the source. Only then
+    # may a sync drop admin links the source no longer reports; otherwise the
+    # links set by hand in the Django admin are the only truth.
+    lists_administered_organizations: bool = False
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -180,21 +188,45 @@ class AbstractSourceBackend(ABC):
         """
 
     def get_administered_organizations(self, _user) -> list[SourceOrganization]:
-        """Organizations this user administers on the source platform."""
+        """Organizations this user administers on the source platform.
+
+        Only read when `lists_administered_organizations` is True. The default
+        returns nothing: admins are then set by hand in the Django admin.
+        """
 
         return []
 
     def get_organization_workspaces(
         self, _user, _organization_id: str
     ) -> list[SourceWorkspace]:
-        """Shared workspaces of one organization on the source platform."""
+        """Shared workspaces of one organization on the source platform.
+
+        Must include the spaces the user is not a member of: the admin list is
+        the whole organization, unlike get_workspaces(). Each entry carries the
+        organization id. Raise requests errors as they come: the Celery task
+        fails, nothing is stored and the organization lock is dropped.
+        """
 
         return []
+
+    def find_workspace(self, source_ws: SourceWorkspace) -> Workspace | None:
+        """The stored row for `source_ws` in synchronize(), or None to create one.
+
+        A backend whose org sync stores rows under another id reconciles
+        them here, so both syncs keep one row per source workspace.
+        """
+        return Workspace.objects.filter(source_id=source_ws.id).first()
 
     def upsert_organization_workspace(
         self, organization, source_ws: SourceWorkspace
     ) -> Workspace | None:
-        """Create or update one workspace row for an organization sync."""
+        """Create or update one workspace row for an organization sync.
+
+        Returns None to skip an entry the source sent without an id. Runs in
+        the transaction of sync_organization_workspaces(). The default keys
+        rows by source_id, like synchronize(); a backend whose org listing
+        uses another id overrides this and find_workspace() together.
+        """
 
         if not source_ws.id:
             return None
@@ -221,6 +253,16 @@ class SourceManager:
         return backend_class()
 
     def synchronize(self, user) -> None:
+        """Store the workspaces `user` can migrate and link them to the user.
+
+        Called by the animator synchronize endpoint. The row comes from
+        backend.find_workspace(), so a row an organization sync stored first
+        (under another id) is reused instead of duplicated; source_id is then
+        set to the id this sync knows.
+
+        The organization link and portal_id are only written when the source
+        sent them: an absent value keeps what an org sync stored.
+        """
         backend = self.get_backend()
         source_workspaces = backend.get_workspaces(user)
         source_type = backend.source_type
@@ -261,8 +303,23 @@ class SourceManager:
         # continuous sync. Orphaned workspace records are harmless and preserve history.
 
     def sync_administered_organizations(self, user) -> None:
-        """Upsert administered organizations and drop stale admin links for `user`."""
+        """Upsert administered organizations and drop stale admin links for `user`.
+
+        When the backend lists organizations, the source is the truth: a link
+        the source no longer reports is removed, including one added by hand
+        in the Django admin. When it does not, nothing is touched, so hand-set
+        links are the only membership.
+
+        The source is read before the transaction opens: a source error
+        leaves every stored link in place.
+        """
         backend = self.get_backend()
+        if not backend.lists_administered_organizations:
+            logger.info(
+                "Source %s does not list organizations; admin links left as is",
+                backend.source_type,
+            )
+            return
         entries = backend.get_administered_organizations(user)
         kept = []
         with transaction.atomic():
@@ -296,58 +353,42 @@ class SourceManager:
         synchronize(). `user` is added to the organization admins: the view
         has already checked they administer it.
         """
-        try:
-            backend = self.get_backend()
-            # The source knows the organization by its portal id when one is
-            # stored; source_id may be a GED uuid or an id set by hand.
-            stored = Organization.objects.filter(source_id=organization_id).first()
-            source_organization_id = (stored and stored.portal_id) or organization_id
-            entries = backend.get_organization_workspaces(user, source_organization_id)
-            now = timezone.now()
-            synced = 0
-            with transaction.atomic():
-                # The lock serializes two refreshes of one organization, so they
-                # do not both create the same placeholder rows.
-                organization = (
-                    Organization.objects.select_for_update()
-                    .filter(source_id=organization_id)
-                    .first()
-                )
-                if organization is None:
-                    # Only a new row takes organization_id as its portal id. A
-                    # stored row keeps its own: it may come from the GED namespace.
-                    organization = Organization.from_external_id(
-                        organization_id,
-                        "",
-                        from_portal=backend.portal_organization_ids,
-                    )
-                organization.admins.add(user)
-                for source_ws in entries:
-                    if (
-                        backend.upsert_organization_workspace(organization, source_ws)
-                        is not None
-                    ):
-                        synced += 1
-                organization.last_sync = now
-                organization.save()
-            logger.info(
-                "Synced %s workspaces of organization %s for user %s",
-                synced,
-                organization_id,
-                user.pk,
+        backend = self.get_backend()
+        # The source knows the organization by its portal id when one is
+        # stored; source_id may be a GED uuid or an id set by hand.
+        stored = Organization.objects.filter(source_id=organization_id).first()
+        source_organization_id = (stored and stored.portal_id) or organization_id
+        entries = backend.get_organization_workspaces(user, source_organization_id)
+        now = timezone.now()
+        synced = 0
+        with transaction.atomic():
+            # The lock serializes two refreshes of one organization, so they
+            # do not both create the same placeholder rows.
+            organization = (
+                Organization.objects.select_for_update()
+                .filter(source_id=organization_id)
+                .first()
             )
-        finally:
-            release_organization_sync(organization_id)
-
-
-def _organization_for(source_ws: SourceWorkspace) -> Organization:
-    """Return the organization of a source workspace, creating it when missing.
-
-    Reuses a portal row when its id equals the GED id. A different GED id
-    creates its own row and leaves portal_id empty.
-    """
-    return Organization.from_external_id(
-        source_ws.organization_id,
-        source_ws.organization_name,
-        from_portal=False,
-    )
+            if organization is None:
+                # Only a new row takes organization_id as its portal id. A
+                # stored row keeps its own: it may come from the GED namespace.
+                organization = Organization.from_external_id(
+                    organization_id,
+                    "",
+                    from_portal=backend.portal_organization_ids,
+                )
+            organization.admins.add(user)
+            for source_ws in entries:
+                if (
+                    backend.upsert_organization_workspace(organization, source_ws)
+                    is not None
+                ):
+                    synced += 1
+            organization.last_sync = now
+            organization.save()
+        logger.info(
+            "Synced %s workspaces of organization %s for user %s",
+            synced,
+            organization_id,
+            user.pk,
+        )

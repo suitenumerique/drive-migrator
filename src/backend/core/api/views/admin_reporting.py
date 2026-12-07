@@ -20,17 +20,23 @@ from core.api.admin_serializers import (
     AdminManagersSerializer,
     AdminOrganizationSerializer,
     AdminStatsSerializer,
-    AdminSynchronizeSerializer,
     AdminWorkspaceSerializer,
 )
 from core.api.permissions import AdminReportingEnabled
-from core.backends.organization_sync import claim_organization_sync
+from core.backends.organization_sync import (
+    claim_organization_sync,
+    release_organization_sync,
+)
 from core.backends.source import SourceManager
-from core.retrying_session import limited_retries
-from core.sources.resana.token_manager import ResanaTokenExpired
 from core.models import Workspace
 from core.processing.tasks import sync_organization_workspaces
-from core.sources.resana.organization_sync import claim_organization_sync
+from core.retrying_session import limited_retries
+from core.sources.resana.resana_members_client import ResanaPortalError
+from core.sources.resana.token_manager import ResanaTokenExpired
+
+# The portal can refuse with HTTP 200 and an error object: that is a source
+# failure for the admin too, not a server error.
+_SOURCE_ERRORS = (RequestException, ResanaPortalError)
 
 
 class AdminWorkspacePagination(PageNumberPagination):
@@ -117,7 +123,13 @@ class AdminWorkspaceManagersAPIView(APIView):
 
 
 class AdminOrganizationsSynchronizeAPIView(APIView):
-    """Refresh the organizations the signed-in user administers, in this request."""
+    """Refresh the organizations the signed-in user administers, in this request.
+
+    This route is the only trigger of the membership refresh: neither the
+    Resana login nor the animator synchronize endpoint calls it. A source
+    error answers SourceUnavailable and keeps the stored links, so the last
+    known organizations stay readable.
+    """
 
     permission_classes = [AdminReportingEnabled]
 
@@ -130,7 +142,7 @@ class AdminOrganizationsSynchronizeAPIView(APIView):
                 SourceManager().sync_administered_organizations(request.user)
         except ResanaTokenExpired as exc:
             raise APIException("ResanaTokenRequired") from exc
-        except RequestException as exc:
+        except _SOURCE_ERRORS as exc:
             raise APIException("SourceUnavailable") from exc
         organizations = request.user.administered_organizations.order_by(
             "name", "source_id"
@@ -139,7 +151,14 @@ class AdminOrganizationsSynchronizeAPIView(APIView):
 
 
 class AdminOrganizationSynchronizeAPIView(APIView):
-    """Enqueue a refresh of one organization's workspaces. Nothing runs inline."""
+    """Queue a refresh of one organization's workspaces. Nothing runs inline.
+
+    The refresh makes two portal calls per space, one after the other: on a
+    large organization it outlasts Gunicorn's request timeout, so a Celery
+    task does it. Answers 202 with the task id. A second post while a refresh
+    is queued or running answers the same task id and queues nothing. The
+    admin UI then reads last_sync from the stats route to see it finish.
+    """
 
     permission_classes = [AdminReportingEnabled]
 
@@ -148,9 +167,13 @@ class AdminOrganizationSynchronizeAPIView(APIView):
         organization = require_organization(request.user, source_id)
         task_id, created = claim_organization_sync(organization.source_id)
         if created:
-            sync_organization_workspaces.apply_async(
-                args=[str(request.user.id), organization.source_id],
-                task_id=task_id,
-            )
-        body = AdminSynchronizeSerializer(task_id).data
-        return Response(body, status=HTTP_202_ACCEPTED)
+            try:
+                sync_organization_workspaces.apply_async(
+                    args=[str(request.user.id), organization.source_id],
+                    task_id=task_id,
+                )
+            except Exception:
+                # Nothing was queued: free the lock so the admin can retry.
+                release_organization_sync(organization.source_id)
+                raise
+        return Response({"task_id": task_id}, status=HTTP_202_ACCEPTED)

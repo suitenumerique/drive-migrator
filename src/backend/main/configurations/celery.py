@@ -21,3 +21,15 @@ class CeleryMixin:
     CELERY_TRACK_STARTED = True
     # Keep the LOGGING handlers in the workers instead of Celery's own
     CELERY_WORKER_HIJACK_ROOT_LOGGER = False
+    # The admin organization refresh runs on its own queue. In Helm a
+    # dedicated worker consumes it, so a long refresh neither waits behind a
+    # migration nor holds the migration worker; in dev, celery-dev consumes
+    # both queues. A worker started without -Q only consumes the default
+    # "celery" queue and never picks these tasks up. The admin-sync worker
+    # runs one task at a time: two refreshes by the same admin share one
+    # portal session, so they must not run at once (see the Helm values).
+    CELERY_TASK_ROUTES = {
+        "core.processing.tasks.sync_organization_workspaces": {
+            "queue": "admin-sync",
+        },
+    }

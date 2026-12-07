@@ -15,3 +15,19 @@ the following command inside your docker container:
 (Note : in your development environment, you can `make migrate`.)
 
 ## [Unreleased]
+
+- The admin organization refresh runs on a new Celery queue, `admin-sync`,
+  consumed by the new `celeryAdminSync` worker of the Helm chart.
+  `commonEnvVars` is empty in the chart, so add a `celeryAdminSync` block to
+  the values of each environment, with the same `envVars` and `image` as
+  `celery` (see `src/helm/env.d/dev/values.yaml.gotmpl`). Without it the
+  worker has no configuration, nothing consumes the `admin-sync` queue and a
+  refresh never ends. Keep `--concurrency=1`: two refreshes at once can mix
+  up the members of two spaces.
+- Migration `0031_organization_admin_reporting` runs
+  `CREATE EXTENSION IF NOT EXISTS unaccent`. The database role used by the
+  migration must be allowed to create it: a superuser, or, from
+  PostgreSQL 13 (`unaccent` is a trusted extension), a role with the `CREATE`
+  privilege on the database. Otherwise have a DBA run
+  `CREATE EXTENSION IF NOT EXISTS unaccent;` on the database before
+  `python manage.py migrate`.

@@ -157,6 +157,13 @@ Requires top level scope
 {{ include "template.fullname" . }}-celery
 {{- end }}
 
+{{/*
+Full name for the celery worker of the admin organization refresh
+*/}}
+{{- define "template.celeryAdminSync.fullname" -}}
+{{ include "template.fullname" . }}-celery-admin-sync
+{{- end }}
+
 {{- define "template.secret.dockerconfigjson.data" }}
 {{- printf "{\"auths\":{\"%s\":{\"username\":\"%s\",\"password\":\"%s\",\"auth\":\"%s\"}}}" .registry .username .password (printf "%s:%s" .username .password | b64enc) | b64enc }}
 {{- end }}

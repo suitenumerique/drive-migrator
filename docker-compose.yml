@@ -74,6 +74,9 @@ services:
   celery-dev:
     user: ${DOCKER_USER:-1000}
     image: osmose-migration:backend-development
+    # Consumes the migrations ("celery") and the admin organization refresh
+    # ("admin-sync", see CELERY_TASK_ROUTES). With --concurrency=1 a refresh
+    # waits for the running migration; Helm runs a dedicated worker instead.
     command:
       [
         "uv",
@@ -82,6 +85,8 @@ services:
         "-A",
         "main.celery_app",
         "worker",
+        "-Q",
+        "celery,admin-sync",
         "-l",
         "INFO",
         "--concurrency=1",

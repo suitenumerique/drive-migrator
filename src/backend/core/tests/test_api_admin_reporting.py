@@ -1,6 +1,6 @@
 """Tests for the organization admin reporting API."""
 
-from django.test import override_settings
+from django.core.cache import cache
 from django.utils import timezone
 
 import pytest
@@ -14,7 +14,16 @@ from core.admin_reporting import (
     organization_stats,
     validate_list_params,
 )
+from core.backends.organization_sync import (
+    claim_organization_sync,
+    organization_sync_lock_key,
+)
 from core.models import ExtraTaskInfo, FeatureFlag, Workspace
+from core.processing.tasks import sync_organization_workspaces
+from core.sources.resana.resana_members_client import ResanaPortalError
+from core.sources.resana.token_manager import ResanaTokenExpired
+
+from main.celery_app import app
 
 pytestmark = pytest.mark.django_db
 
@@ -546,7 +555,9 @@ def test_none_filter_leaves_out_rows_shown_as_locked(client):
     factories.WorkspaceFactory(organization=org, title="Open")
     factories.WorkspaceFactory(organization=org, title="Frozen", is_source_locked=True)
 
-    body = client.get(WORKSPACES, {"organization": org.source_id, "status": "NONE"}).json()
+    body = client.get(
+        WORKSPACES, {"organization": org.source_id, "status": "NONE"}
+    ).json()
 
     assert body["count"] == 1
     assert [row["status"] for row in body["results"]] == ["NONE"]
@@ -629,24 +640,30 @@ def test_synchronize_refuses_an_organization_the_user_does_not_administer(client
     assert missing.json()["error_name"] == "NotOrganizationAdmin"
 
 
-@reporting
-@override_settings(
-    CACHES={
+@pytest.fixture(name="local_cache")
+def fixture_local_cache(settings):
+    """An in-memory cache, so the sync lock does not need Redis."""
+    settings.CACHES = {
         "default": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             "LOCATION": "admin-org-sync",
         }
     }
-)
+    # The in-memory store outlives the test: drop a lock an earlier test held.
+    cache.clear()
+
+
+@reporting
+@pytest.mark.usefixtures("local_cache")
 def test_synchronize_enqueues_the_workspace_task_once(client, monkeypatch):
-    """A second post while the lock is held returns the same task and enqueues nothing."""
+    """A second post while the lock is held returns the same task and queues nothing."""
     user = factories.UserFactory()
     client.force_login(user)
     organization = factories.OrganizationFactory(source_id="12")
     organization.admins.add(user)
     calls = []
 
-    def fake_apply_async(*args, **kwargs):
+    def fake_apply_async(*_args, **kwargs):
         calls.append(kwargs)
 
     monkeypatch.setattr(
@@ -662,6 +679,48 @@ def test_synchronize_enqueues_the_workspace_task_once(client, monkeypatch):
     assert len(calls) == 1
     assert calls[0]["args"] == [str(user.id), "12"]
     assert calls[0]["task_id"] == first.json()["task_id"]
+
+
+@reporting
+@pytest.mark.usefixtures("local_cache")
+def test_synchronize_frees_the_lock_when_the_task_cannot_be_queued(client, monkeypatch):
+    """A broker error does not leave the organization locked."""
+    user = factories.UserFactory()
+    client.force_login(user)
+    organization = factories.OrganizationFactory(source_id="12")
+    organization.admins.add(user)
+
+    def broker_down(*_args, **_kwargs):
+        raise ConnectionError("broker down")
+
+    monkeypatch.setattr(
+        "core.api.views.admin_reporting.sync_organization_workspaces.apply_async",
+        broker_down,
+    )
+    client.raise_request_exception = False
+    client.post(SYNCHRONIZE.format(source_id="12"))
+
+    assert cache.get(organization_sync_lock_key("12")) is None
+
+
+@pytest.mark.usefixtures("local_cache")
+def test_sync_task_frees_the_lock_when_the_sync_fails(monkeypatch):
+    """A failed refresh drops the lock, so the admin can retry at once."""
+    user = factories.UserFactory()
+    task_id, created = claim_organization_sync("12")
+    assert created and task_id
+
+    def unreachable(*_args, **_kwargs):
+        raise requests.ConnectionError()
+
+    monkeypatch.setattr(
+        "core.processing.tasks.SourceManager.sync_organization_workspaces",
+        unreachable,
+    )
+    with pytest.raises(requests.ConnectionError):
+        sync_organization_workspaces(str(user.id), "12")
+
+    assert cache.get(organization_sync_lock_key("12")) is None
 
 
 def test_organizations_synchronize_anonymous(client):
@@ -1004,3 +1063,27 @@ def test_admin_sql_counts_search_and_file_counts(extra_task, django_assert_num_q
 
     assert [workspace.title for workspace in by_title] == ["Comité été"]
     assert [workspace.title for workspace in by_name] == ["Lié"]
+
+
+@reporting
+def test_organizations_synchronize_reports_a_portal_refusal(client, monkeypatch):
+    """An error object returned with HTTP 200 is SourceUnavailable, not a 500."""
+    client.force_login(factories.UserFactory())
+
+    def refused(*_args, **_kwargs):
+        raise ResanaPortalError("Accès refusé")
+
+    monkeypatch.setattr(
+        "core.api.views.admin_reporting.SourceManager.sync_administered_organizations",
+        refused,
+    )
+    response = client.post(ORGANIZATIONS_SYNCHRONIZE)
+    assert response.status_code == 403
+    assert response.json()["error_name"] == "SourceUnavailable"
+
+
+def test_sync_task_goes_to_the_admin_sync_queue():
+    """The refresh is routed to the queue of the dedicated worker."""
+    route = app.amqp.router.route({}, sync_organization_workspaces.name)
+
+    assert route["queue"].name == "admin-sync"

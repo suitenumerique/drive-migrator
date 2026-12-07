@@ -1,0 +1,95 @@
+{{- /*
+Worker that only consumes the "admin-sync" queue (admin organization refresh,
+see CELERY_TASK_ROUTES). It reads the portal and writes the database: no
+migration data, so a Deployment without storage, unlike the migration worker.
+*/ -}}
+{{- if .Values.celeryAdminSync.enabled }}
+{{- $envVars := include "template.common.env" (list . .Values.celeryAdminSync) -}}
+{{- $fullName := include "template.celeryAdminSync.fullname" . -}}
+{{- $component := "celery-admin-sync" -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullName }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "template.common.labels" (list . $component) | nindent 4 }}
+spec:
+  replicas: {{ .Values.celeryAdminSync.replicas }}
+  selector:
+    matchLabels:
+      {{- include "template.common.selectorLabels" (list . $component) | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        {{- with .Values.celeryAdminSync.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "template.common.selectorLabels" (list . $component) | nindent 8 }}
+    spec:
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 0
+        fsGroup: 0
+      {{- if $.Values.image.credentials }}
+      imagePullSecrets:
+        - name: {{ include "template.secret.dockerconfigjson.name" (dict "fullname" (include "template.fullname" .) "imageCredentials" $.Values.image.credentials) }}
+      {{- end}}
+      containers:
+        - name: {{ .Chart.Name }}
+          image: "{{ (.Values.celeryAdminSync.image | default dict).repository | default .Values.image.repository }}:{{ (.Values.celeryAdminSync.image | default dict).tag | default .Values.image.tag }}"
+          imagePullPolicy: {{ (.Values.celeryAdminSync.image | default dict).pullPolicy | default .Values.image.pullPolicy }}
+          {{- with .Values.celeryAdminSync.command }}
+          command:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.celeryAdminSync.args }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          env:
+            {{- if $envVars}}
+            {{- $envVars | indent 12 }}
+            {{- end }}
+          {{- with .Values.celeryAdminSync.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if .Values.celeryAdminSync.probes.liveness }}
+          livenessProbe:
+            {{- include "template.probes.abstract" .Values.celeryAdminSync.probes.liveness | nindent 12 }}
+          {{- end }}
+          {{- if .Values.celeryAdminSync.probes.readiness }}
+          readinessProbe:
+            {{- include "template.probes.abstract" .Values.celeryAdminSync.probes.readiness | nindent 12 }}
+          {{- end }}
+          {{- with .Values.celeryAdminSync.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            {{- range $index, $value := .Values.mountFiles }}
+            - name: "files-{{ $index }}"
+              mountPath: {{ $value.path }}
+              subPath: content
+            {{- end }}
+      {{- with .Values.celeryAdminSync.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.celeryAdminSync.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.celeryAdminSync.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        {{- range $index, $value := .Values.mountFiles }}
+        - name: "files-{{ $index }}"
+          configMap:
+            name: "{{ include "template.fullname" $ }}-files-{{ $index }}"
+        {{- end }}
+{{- end }}

@@ -13,6 +13,7 @@ from django_celery_results.models import TaskResult
 
 from core.analytics import local_files_stats, posthog_capture, workspaces_counts
 from core.backends.destination import DestinationRegistry
+from core.backends.organization_sync import release_organization_sync
 from core.backends.source import (
     SourceFolder,
     SourceManager,
@@ -290,9 +291,17 @@ def _export_workspace(workspace, user, folder, source_backend, integrity_tracker
 
 @app.task
 def sync_organization_workspaces(user_id, source_id):
-    """Refresh the shared workspaces of one organization on the configured source."""
-    user = User.objects.get(id=user_id)
-    SourceManager().sync_organization_workspaces(user, source_id)
+    """Refresh the shared workspaces of one organization on the configured source.
+
+    Runs in Celery: two portal calls per space would outlast Gunicorn's request
+    timeout on a large organization. The lock claimed by the view is dropped
+    when the task ends, even on failure, so the admin can retry at once.
+    """
+    try:
+        user = User.objects.get(id=user_id)
+        SourceManager().sync_organization_workspaces(user, source_id)
+    finally:
+        release_organization_sync(source_id)
 
 
 # From https://github.com/celery/django-celery-results/issues/286#issuecomment-1279161047

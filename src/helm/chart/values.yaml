@@ -131,3 +131,31 @@ celery:
   extraVolumeMounts: []
   extraVolumes: []
 
+# Worker of the admin organization refresh: consumes only the "admin-sync"
+# queue, so a long refresh never waits behind a migration.
+# --concurrency=1 on purpose: each task calls the portal with the PHPSESSID of
+# the admin who launched it, and consulter/{slug} places a space "in session".
+# Two refreshes by the same admin running at once could read the members of
+# another space. Raise it only with a per-user lock on the refresh.
+celeryAdminSync:
+  enabled: true
+  command:
+    - "/bin/bash"
+    - "-c"
+    - "celery -A main.celery_app worker -Q admin-sync --concurrency=1 -l INFO"
+  args: []
+  replicas: 1
+  securityContext: null
+  envVars:
+    <<: *commonEnvVars
+
+  podAnnotations: {}
+  probes:
+    liveness: {}
+  resources:
+    requests:
+      cpu: 100m
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+

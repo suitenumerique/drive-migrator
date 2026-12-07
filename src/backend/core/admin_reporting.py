@@ -189,9 +189,10 @@ def _displayed_locked_q() -> Q:
 
 def _not_migrated_q() -> Q:
     """NONE or FAILURE, except rows shown as LOCKED."""
-    return Q(
-        status__in=[Workspace.Status.NONE, Workspace.Status.FAILURE]
-    ) & ~_displayed_locked_q()
+    return (
+        Q(status__in=[Workspace.Status.NONE, Workspace.Status.FAILURE])
+        & ~_displayed_locked_q()
+    )
 
 
 def _gap_q() -> Q:
