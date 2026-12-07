@@ -24,6 +24,7 @@ from core.sources.resana.portal_workspaces import (
     canonical_portal_workspace,
     fetch_members,
     portal_entry_title,
+    remember_portal_id,
     unlinked_ged_uuids,
 )
 from core.sources.resana.resana_lock_client import (
@@ -623,6 +624,7 @@ class ResanaSourceBackend(AbstractSourceBackend):
                 workspace.source_id,
             )
             return
+        remember_portal_id(workspace, slug)
 
         lock_client = self._get_lock_client()
         previous_state = workspace.source_lock_state or {}

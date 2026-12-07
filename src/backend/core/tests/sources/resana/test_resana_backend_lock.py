@@ -12,7 +12,8 @@ from django.db import DatabaseError
 import pytest
 import requests
 
-from core.factories import WorkspaceFactory
+from core.factories import OrganizationFactory, WorkspaceFactory
+from core.models import Workspace
 from core.sources.resana.backend import ResanaSourceBackend
 from core.sources.resana.resana_lock_client import ResanaLockError
 from core.sources.resana.token_manager import ResanaTokenExpired
@@ -878,3 +879,33 @@ def test_finalize_export_unlocks_with_the_cleanup_token(monkeypatch, settings):
     mock_lock.return_value.unlock_workspace.assert_called_once_with("2137419")
     # Fetched once: a second Keycloak timeout would outlast the last minute.
     mock_tm.return_value.get_token_for_cleanup.assert_called_once()
+
+
+def test_begin_export_stores_the_portal_id_and_merges_the_placeholder(
+    monkeypatch, settings
+):
+    """The slug found to lock the space becomes its portal id.
+
+    The placeholder an org sync stored for it is merged, so the admin list
+    shows this migration on the space.
+    """
+    settings.RESANA_WEB_ENDPOINT = "https://resana-web.example.test"
+    organization = OrganizationFactory()
+    WorkspaceFactory(
+        source_id="portal:2137419",
+        portal_id="2137419",
+        source_type="resana",
+        organization=organization,
+    )
+    workspace = WorkspaceFactory(source_id="ws-uuid", source_type="resana")
+    _stub_resana_clients(monkeypatch)
+
+    ResanaSourceBackend().begin_export(workspace)
+
+    assert workspace.portal_id == "2137419"
+    assert workspace.organization == organization
+    workspace.refresh_from_db()
+    assert workspace.portal_id == "2137419"
+    assert workspace.organization == organization
+    assert workspace.source_lock_state["slug"] == "2137419"
+    assert not Workspace.objects.filter(source_id="portal:2137419").exists()

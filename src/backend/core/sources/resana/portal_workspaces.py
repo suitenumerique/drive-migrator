@@ -9,7 +9,7 @@ import html
 import logging
 from collections import Counter
 
-from django.db import connection
+from django.db import DatabaseError, connection, transaction
 
 import requests
 
@@ -179,3 +179,36 @@ def canonical_portal_workspace(portal_id: str, ged_uuid: str | None):
             )
             Workspace.objects.filter(pk=row.pk).update(portal_id=None)
     return canonical
+
+
+def remember_portal_id(workspace: Workspace, portal_id: str) -> None:
+    """Store the portal id a migration found on `workspace`, its GED row.
+
+    A row stored before portal ids were has none: an org sync would then
+    add a placeholder for the space and show it as never migrated. The
+    placeholder is merged here, as the animator sync would do. `workspace`
+    is updated in memory too: the migration saves it again later.
+
+    A database error is logged and ignored: the migration does not need it.
+    """
+    if workspace.portal_id == portal_id:
+        return
+    fields = ("portal_id", "organization", "members", "is_source_locked")
+    try:
+        with transaction.atomic():
+            canonical = canonical_portal_workspace(portal_id, workspace.source_id)
+            if canonical is None:
+                # Not a stored row: nothing to link.
+                return
+            canonical.portal_id = portal_id
+            canonical.save(update_fields=(*fields, "updated_at"))
+    except DatabaseError:
+        logger.warning(
+            "Could not store portal id %s on workspace %s",
+            portal_id,
+            workspace.source_id,
+            exc_info=True,
+        )
+        return
+    for field in fields:
+        setattr(workspace, field, getattr(canonical, field))
