@@ -1,5 +1,9 @@
 """Organization admin reporting: context and workspace list."""
 
+from django.conf import settings
+
+from celery import states
+from django_celery_results.models import TaskResult
 from requests.exceptions import RequestException
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
@@ -26,6 +30,7 @@ from core.api.permissions import AdminReportingEnabled
 from core.backends.organization_sync import (
     claim_organization_sync,
     release_organization_sync,
+    sync_task_organization,
 )
 from core.backends.source import SourceManager
 from core.models import Workspace
@@ -157,7 +162,9 @@ class AdminOrganizationSynchronizeAPIView(APIView):
     large organization it outlasts Gunicorn's request timeout, so a Celery
     task does it. Answers 202 with the task id. A second post while a refresh
     is queued or running answers the same task id and queues nothing. The
-    admin UI then reads last_sync from the stats route to see it finish.
+    admin UI then polls AdminOrganizationSynchronizeStatusAPIView with that
+    task id to see a failure, and reads last_sync from the admin context to
+    see it finish.
     """
 
     permission_classes = [AdminReportingEnabled]
@@ -176,4 +183,42 @@ class AdminOrganizationSynchronizeAPIView(APIView):
                 # Nothing was queued: free the lock so the admin can retry.
                 release_organization_sync(organization.source_id)
                 raise
-        return Response({"task_id": task_id}, status=HTTP_202_ACCEPTED)
+        # The lock lifetime, so the admin UI stops waiting when the lock ends
+        # instead of relying on a value baked into the frontend build.
+        return Response(
+            {
+                "task_id": task_id,
+                "timeout_seconds": settings.ADMIN_ORG_SYNC_TIMEOUT_SECONDS,
+            },
+            status=HTTP_202_ACCEPTED,
+        )
+
+
+class AdminOrganizationSynchronizeStatusAPIView(APIView):
+    """State of one refresh queued by AdminOrganizationSynchronizeAPIView.
+
+    Answers pending, success or failure, so the admin UI stops waiting as soon
+    as the task fails instead of waiting for last_sync until its timeout.
+    A task id that is unknown, expired, or of another organization answers
+    NotOrganizationAdmin, like an organization the user does not administer.
+    """
+
+    permission_classes = [AdminReportingEnabled]
+
+    def get(self, request, source_id, task_id):
+        """Return the state of one queued organization refresh."""
+        organization = require_organization(request.user, source_id)
+        if sync_task_organization(task_id) != organization.source_id:
+            raise APIException("NotOrganizationAdmin")
+        status = (
+            TaskResult.objects.filter(task_id=task_id)
+            .values_list("status", flat=True)
+            .first()
+        )
+        if status == states.SUCCESS:
+            state = "success"
+        elif status in states.PROPAGATE_STATES:
+            state = "failure"
+        else:
+            state = "pending"
+        return Response({"state": state})

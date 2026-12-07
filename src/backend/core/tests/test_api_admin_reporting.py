@@ -655,7 +655,7 @@ def fixture_local_cache(settings):
 
 @reporting
 @pytest.mark.usefixtures("local_cache")
-def test_synchronize_enqueues_the_workspace_task_once(client, monkeypatch):
+def test_synchronize_enqueues_the_workspace_task_once(client, monkeypatch, settings):
     """A second post while the lock is held returns the same task and queues nothing."""
     user = factories.UserFactory()
     client.force_login(user)
@@ -670,10 +670,13 @@ def test_synchronize_enqueues_the_workspace_task_once(client, monkeypatch):
         "core.api.views.admin_reporting.sync_organization_workspaces.apply_async",
         fake_apply_async,
     )
+    settings.ADMIN_ORG_SYNC_TIMEOUT_SECONDS = 120
     first = client.post(SYNCHRONIZE.format(source_id="12"))
     second = client.post(SYNCHRONIZE.format(source_id="12"))
 
     assert first.status_code == 202
+    assert first.json()["timeout_seconds"] == 120
+    assert second.json()["timeout_seconds"] == 120
     assert second.status_code == 202
     assert first.json()["task_id"] == second.json()["task_id"]
     assert len(calls) == 1
@@ -721,6 +724,71 @@ def test_sync_task_frees_the_lock_when_the_sync_fails(monkeypatch):
         sync_organization_workspaces(str(user.id), "12")
 
     assert cache.get(organization_sync_lock_key("12")) is None
+
+
+SYNCHRONIZE_STATUS = SYNCHRONIZE + "/{task_id}"
+
+
+@reporting
+@pytest.mark.usefixtures("local_cache")
+@pytest.mark.parametrize(
+    ("task_status", "state"),
+    [
+        (None, "pending"),
+        ("PENDING", "pending"),
+        ("STARTED", "pending"),
+        ("SUCCESS", "success"),
+        ("FAILURE", "failure"),
+        ("REVOKED", "failure"),
+    ],
+)
+def test_synchronize_status_reports_the_task_state(client, task_status, state):
+    """The state of a queued refresh is read from its TaskResult."""
+    user = factories.UserFactory()
+    client.force_login(user)
+    organization = factories.OrganizationFactory(source_id="12")
+    organization.admins.add(user)
+    task_id, _ = claim_organization_sync("12")
+    if task_status:
+        TaskResult.objects.create(task_id=task_id, status=task_status)
+
+    response = client.get(SYNCHRONIZE_STATUS.format(source_id="12", task_id=task_id))
+
+    assert response.status_code == 200
+    assert response.json() == {"state": state}
+
+
+@reporting
+@pytest.mark.usefixtures("local_cache")
+def test_synchronize_status_refuses_a_task_of_another_organization(client):
+    """A task id of an organization the user does not administer is refused."""
+    user = factories.UserFactory()
+    client.force_login(user)
+    mine = factories.OrganizationFactory(source_id="12")
+    mine.admins.add(user)
+    factories.OrganizationFactory(source_id="13")
+    foreign_task, _ = claim_organization_sync("13")
+    TaskResult.objects.create(task_id=foreign_task, status="FAILURE")
+
+    other = client.get(SYNCHRONIZE_STATUS.format(source_id="12", task_id=foreign_task))
+    foreign = client.get(
+        SYNCHRONIZE_STATUS.format(source_id="13", task_id=foreign_task)
+    )
+    unknown = client.get(SYNCHRONIZE_STATUS.format(source_id="12", task_id="nope"))
+
+    for response in (other, foreign, unknown):
+        assert response.status_code == 403
+        assert response.json()["error_name"] == "NotOrganizationAdmin"
+
+
+@pytest.mark.usefixtures("disable_admin_reporting")
+def test_synchronize_status_flag_off(client):
+    """An inactive flag refuses the status route."""
+    user = factories.UserFactory()
+    client.force_login(user)
+    response = client.get(SYNCHRONIZE_STATUS.format(source_id="12", task_id="t"))
+    assert response.status_code == 403
+    assert response.json()["error_name"] == "FeatureNotEnabled"
 
 
 def test_organizations_synchronize_anonymous(client):

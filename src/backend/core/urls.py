@@ -11,6 +11,7 @@ from core.api.views.admin_reporting import (
     AdminContextAPIView,
     AdminOrganizationsSynchronizeAPIView,
     AdminOrganizationSynchronizeAPIView,
+    AdminOrganizationSynchronizeStatusAPIView,
     AdminStatsAPIView,
     AdminWorkspaceManagersAPIView,
     AdminWorkspacesAPIView,
@@ -68,6 +69,10 @@ urlpatterns = [
                 path(
                     "admin/organizations/<str:source_id>/synchronize",
                     AdminOrganizationSynchronizeAPIView.as_view(),
+                ),
+                path(
+                    "admin/organizations/<str:source_id>/synchronize/<str:task_id>",
+                    AdminOrganizationSynchronizeStatusAPIView.as_view(),
                 ),
                 path("migration-config", MigrationConfigApiView.as_view()),
                 path("super-secret-error-test", ErrorApiView.as_view()),

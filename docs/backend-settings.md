@@ -76,7 +76,11 @@ main/
 How long (seconds) `POST …/admin/organizations/{id}/synchronize` holds the
 Redis lock that stops a second refresh of the same organization from being
 queued while the Celery task runs. Default: `900` (15 minutes). The lock is
-dropped as soon as the task ends.
+dropped as soon as the task ends. The POST answers it as `timeout_seconds`:
+the admin UI waits that long before reporting a timeout. The task id →
+organization link read by
+`GET …/admin/organizations/{id}/synchronize/{task_id}` is kept twice as long;
+past that, the route answers `NotOrganizationAdmin` for that task.
 
 Keep settings that reference each other in the same mixin (e.g.
 `DRIVE_API_BASE_URL` defaults to `DRIVE_BASE_URL`), since that reference happens
