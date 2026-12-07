@@ -23,6 +23,16 @@ export type AdminContextResult =
 
 let cached: AdminContextResult | null = null;
 
+// Mounted hooks, told when the cached result changes, so the header shows a
+// newly administered organization without a reload.
+const listeners = new Set<(result: AdminContextResult) => void>();
+
+function setCached(result: AdminContextResult): AdminContextResult {
+  cached = result;
+  listeners.forEach((listener) => listener(result));
+  return result;
+}
+
 export function resetAdminContext(): void {
   cached = null;
 }
@@ -45,7 +55,7 @@ export async function loadAdminContext(options?: {
           ? { kind: 'disabled' }
           : { kind: 'error' };
       if (result.kind === 'disabled') {
-        cached = result;
+        setCached(result);
       }
       return result;
     }
@@ -53,8 +63,7 @@ export async function loadAdminContext(options?: {
       return { kind: 'error' };
     }
     const data = (await response.json()) as AdminContextData;
-    cached = { kind: 'ready', data };
-    return cached;
+    return setCached({ kind: 'ready', data });
   } catch {
     return { kind: 'error' };
   }
@@ -114,6 +123,13 @@ export function useAdminContext(options?: { syncOrganizations?: boolean }) {
       cancelled = true;
     };
   }, [isAuthenticated, isAuthPending, syncOrganizations]);
+
+  useEffect(() => {
+    listeners.add(setResult);
+    return () => {
+      listeners.delete(setResult);
+    };
+  }, []);
 
   // Background refresh: the page keeps showing the current result (no
   // loading state), and a transient error does not replace a ready one.

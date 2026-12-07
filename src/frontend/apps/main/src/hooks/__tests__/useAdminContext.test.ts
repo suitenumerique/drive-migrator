@@ -2,7 +2,11 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 
 import { fetchAPI } from '@/api/fetchApi';
 
-import { resetAdminContext, useAdminContext } from '../useAdminContext';
+import {
+  refreshAdministeredOrganizations,
+  resetAdminContext,
+  useAdminContext,
+} from '../useAdminContext';
 
 jest.mock('@/api/fetchApi', () => ({ fetchAPI: jest.fn() }));
 jest.mock('@/core/auth/Auth', () => ({
@@ -118,5 +122,27 @@ describe('useAdminContext', () => {
       'admin/organizations/synchronize',
       'admin/context',
     ]);
+  });
+
+  it('shows a sync run elsewhere in mounted hooks', async () => {
+    mockFetchAPI.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          ...context,
+          is_organization_admin: false,
+          organizations: [],
+        }),
+    } as Response);
+    const { result } = renderHook(() => useAdminContext());
+    await waitFor(() => expect(result.current.result?.kind).toBe('ready'));
+
+    mockFetchAPI.mockResolvedValue(okResponse());
+    await act(async () => {
+      await refreshAdministeredOrganizations();
+    });
+
+    expect(result.current.result).toEqual({ kind: 'ready', data: context });
   });
 });

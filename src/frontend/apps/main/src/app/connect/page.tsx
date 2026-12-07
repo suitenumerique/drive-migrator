@@ -24,6 +24,7 @@ import {
   getMigrationDestination,
   isMigrationTarget,
 } from '@/core/migrationTarget';
+import { refreshAdministeredOrganizations } from '@/hooks/useAdminContext';
 import { useApi } from '@/hooks/useApi';
 import { useAvailableDestinations } from '@/hooks/useAvailableDestinations';
 import { useDestinationAccountStatus } from '@/hooks/useDestinationAccountStatus';
@@ -126,6 +127,7 @@ function ConnectPageContent() {
   const [isContinuing, setIsContinuing] = useState(false);
   const [isResanaConnecting, setIsResanaConnecting] = useState(false);
   const hasAutoContinued = useRef(false);
+  const hasSyncedOrganizations = useRef(false);
 
   const target = useMemo<MigrationTarget | null>(() => {
     const fromQuery = searchParams.get('target');
@@ -185,6 +187,12 @@ function ConnectPageContent() {
       return;
     }
     void checkResana();
+    // Once per return from Resana, in the background: the header shows the
+    // admin view when it ends, and the page does not wait for it.
+    if (!hasSyncedOrganizations.current) {
+      hasSyncedOrganizations.current = true;
+      void refreshAdministeredOrganizations();
+    }
   }, [isAuthenticated, searchParams, checkResana]);
 
   useEffect(() => {
