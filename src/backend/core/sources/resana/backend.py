@@ -331,11 +331,12 @@ class ResanaSourceBackend(AbstractSourceBackend):
             for ws in raw_workspaces
             if not ws.get("isPersonalWorkspace") and ws["uuid"] not in manager_uuids
         }
-        manager_uuids |= self._get_managed_locked_workspace_uuids(
+        # getOngletTrie omits locked spaces: their portal id comes from here.
+        slug_by_uuid = self._get_managed_locked_workspace_slugs(
             members_client, unresolved_uuids
         )
-
-        _, slug_by_uuid = _portal_workspace_maps_from_listings(portal_listing)
+        manager_uuids |= slug_by_uuid.keys()
+        slug_by_uuid.update(_portal_workspace_maps_from_listings(portal_listing)[1])
         workspaces = []
         for ws in raw_workspaces:
             name = html.unescape(ws["name"])
@@ -504,17 +505,16 @@ class ResanaSourceBackend(AbstractSourceBackend):
         return workspace
 
     @staticmethod
-    def _get_managed_locked_workspace_uuids(
+    def _get_managed_locked_workspace_slugs(
         members_client, candidate_uuids: set[str]
-    ) -> set[str]:
-        """Return the uuids among `candidate_uuids` of locked workspaces the user
-        is Animateur of.
+    ) -> dict[str, str]:
+        """Return slug by uuid of the locked `candidate_uuids` the user animates.
 
         Locked workspaces are missing from listerMesEspacesV2, so the role is read
         from each workspace page instead. Any doubt excludes the workspace.
         """
         if not candidate_uuids:
-            return set()
+            return {}
         try:
             locked_workspaces = members_client.get_locked_workspaces()
         # The listing is parsed without validation: an unexpected payload shape
@@ -530,8 +530,8 @@ class ResanaSourceBackend(AbstractSourceBackend):
                 "Could not list locked Resana workspaces, skipping them",
                 exc_info=True,
             )
-            return set()
-        uuids = set()
+            return {}
+        slugs = {}
         for ws in locked_workspaces:
             if ws["uuid"] not in candidate_uuids:
                 continue
@@ -550,14 +550,14 @@ class ResanaSourceBackend(AbstractSourceBackend):
                     ws["slug"],
                 )
             elif role_label == ANIMATEUR_LABEL:
-                uuids.add(ws["uuid"])
+                slugs[ws["uuid"]] = str(ws["slug"])
             elif role_label not in ROLE_LABELS:
                 logger.warning(
                     "Unexpected role %r on locked Resana workspace %s, skipping it",
                     role_label,
                     ws["slug"],
                 )
-        return uuids
+        return slugs
 
     def get_workspace_structure(self, workspace) -> SourceFolder:
         self._user = workspace.migration_user

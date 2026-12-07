@@ -473,6 +473,17 @@ def test_get_workspaces_includes_locked_workspace_when_user_is_animateur(setting
     assert [ws.id for ws in result] == ["ws-locked"]
 
 
+def test_get_workspaces_sets_portal_id_of_locked_workspace(settings):
+    """A locked workspace gets its portal id from listerMesEspaces.
+
+    getOngletTrie omits it: without this id, the placeholder an org sync
+    stored for the space is never merged into the GED row.
+    """
+    result = _get_workspaces_with_locked_role(settings, role_label="Animateur")
+
+    assert [ws.portal_id for ws in result] == ["2137438"]
+
+
 @pytest.mark.parametrize("role_label", ["Contributeur", "Lecteur"])
 def test_get_workspaces_excludes_locked_workspace_when_user_is_not_animateur(
     settings, role_label
