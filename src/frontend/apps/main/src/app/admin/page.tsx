@@ -22,7 +22,9 @@ const AdminPageContent = () => {
   const router = useRouter();
   const params = useSearchParams();
   const organizationId = params.get('organization');
-  const { result, loading, refresh } = useAdminContext();
+  const { result, loading, refresh } = useAdminContext({
+    syncOrganizations: true,
+  });
   const [dataRevision, setDataRevision] = useState(0);
   const organizations = useMemo(
     () => (result?.kind === 'ready' ? result.data.organizations : []),

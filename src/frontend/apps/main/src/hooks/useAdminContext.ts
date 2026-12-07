@@ -60,10 +60,34 @@ export async function loadAdminContext(options?: {
   }
 }
 
-export function useAdminContext() {
+// Refreshes the organizations the user administers from Resana. Never
+// rejects: on failure the backend keeps the stored organizations, which
+// admin/context still returns.
+export async function syncAdministeredOrganizations(): Promise<void> {
+  try {
+    await fetchAPI(
+      'admin/organizations/synchronize',
+      { method: 'POST' },
+      { logoutOn401: false },
+    );
+  } catch {
+    // Keep the stored organizations.
+  }
+}
+
+// Syncs the administered organizations, then reads the context again.
+export async function refreshAdministeredOrganizations(): Promise<AdminContextResult> {
+  await syncAdministeredOrganizations();
+  return loadAdminContext({ force: true });
+}
+
+// With syncOrganizations, the organizations are refreshed from Resana before
+// the context is read, and loading stays true until both are done.
+export function useAdminContext(options?: { syncOrganizations?: boolean }) {
+  const syncOrganizations = options?.syncOrganizations ?? false;
   const { isAuthenticated, isAuthPending } = useAuth();
   const [result, setResult] = useState<AdminContextResult | null>(cached);
-  const [loading, setLoading] = useState(!cached);
+  const [loading, setLoading] = useState(syncOrganizations || !cached);
 
   useEffect(() => {
     if (isAuthPending) {
@@ -76,8 +100,11 @@ export function useAdminContext() {
       return;
     }
     let cancelled = false;
-    setLoading(cached === null);
-    void loadAdminContext().then((next) => {
+    setLoading(syncOrganizations || cached === null);
+    const load = syncOrganizations
+      ? refreshAdministeredOrganizations()
+      : loadAdminContext();
+    void load.then((next) => {
       if (!cancelled) {
         setResult(next);
         setLoading(false);
@@ -86,7 +113,7 @@ export function useAdminContext() {
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, isAuthPending]);
+  }, [isAuthenticated, isAuthPending, syncOrganizations]);
 
   // Background refresh: the page keeps showing the current result (no
   // loading state), and a transient error does not replace a ready one.

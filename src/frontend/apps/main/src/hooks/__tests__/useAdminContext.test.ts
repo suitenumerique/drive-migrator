@@ -64,4 +64,59 @@ describe('useAdminContext', () => {
 
     expect(result.current.result?.kind).toBe('ready');
   });
+
+  it('does not sync the organizations by default', async () => {
+    mockFetchAPI.mockResolvedValue(okResponse());
+    const { result } = renderHook(() => useAdminContext());
+    await waitFor(() => expect(result.current.result?.kind).toBe('ready'));
+
+    expect(mockFetchAPI).toHaveBeenCalledTimes(1);
+    expect(mockFetchAPI.mock.calls[0][0]).toBe('admin/context');
+  });
+
+  it('syncs the organizations before reading the context', async () => {
+    mockFetchAPI.mockResolvedValue(okResponse());
+    const { result } = renderHook(() =>
+      useAdminContext({ syncOrganizations: true }),
+    );
+    expect(result.current.loading).toBe(true);
+    await waitFor(() => expect(result.current.result?.kind).toBe('ready'));
+
+    expect(result.current.loading).toBe(false);
+    expect(mockFetchAPI.mock.calls.map((call) => call[0])).toEqual([
+      'admin/organizations/synchronize',
+      'admin/context',
+    ]);
+    expect(mockFetchAPI.mock.calls[0][1]).toEqual({ method: 'POST' });
+  });
+
+  it('reads the context even when the organizations sync fails', async () => {
+    mockFetchAPI
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(okResponse());
+    const { result } = renderHook(() =>
+      useAdminContext({ syncOrganizations: true }),
+    );
+    await waitFor(() => expect(result.current.result?.kind).toBe('ready'));
+
+    expect(mockFetchAPI).toHaveBeenCalledTimes(2);
+  });
+
+  it('syncs even when a context is already cached', async () => {
+    mockFetchAPI.mockResolvedValue(okResponse());
+    const { result: header } = renderHook(() => useAdminContext());
+    await waitFor(() => expect(header.current.result?.kind).toBe('ready'));
+    mockFetchAPI.mockClear();
+
+    const { result } = renderHook(() =>
+      useAdminContext({ syncOrganizations: true }),
+    );
+    expect(result.current.loading).toBe(true);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    expect(mockFetchAPI.mock.calls.map((call) => call[0])).toEqual([
+      'admin/organizations/synchronize',
+      'admin/context',
+    ]);
+  });
 });
