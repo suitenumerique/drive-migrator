@@ -107,6 +107,15 @@ class Organization(BaseModel):
         related_name="administered_organizations",
         help_text=_("Users allowed to report on this organization's workspaces."),
     )
+    celery_queue = models.CharField(
+        max_length=128,
+        blank=True,
+        default="",
+        help_text=_(
+            "Pool of dedicated Celery workers that migrate this organization's "
+            "workspaces. Empty: the shared workers."
+        ),
+    )
 
     class Meta:
         ordering = ["name"]

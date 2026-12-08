@@ -26,13 +26,59 @@ from ..serializers import UserSerializer
 logger = logging.getLogger(__name__)
 
 
+def migration_queue(workspace):
+    """Return the dedicated queue of the workspace's organization, or None.
+
+    None sends the task to the default queue of the shared workers. A queue
+    no longer in CELERY_DEDICATED_QUEUES has no worker left: the task would
+    stay pending forever, so it also falls back to the shared workers.
+    """
+    organization = workspace.organization
+    if organization is None:
+        # this case should not happened as workspace synchro the organization but not enforced in the database model
+        # because of data history
+        logger.info(
+            "Workspace %s has no organization, migrating on the shared workers",
+            workspace.id,
+        )
+        return None
+    if not organization.celery_queue:
+        logger.info(
+            "Organization %s has no dedicated queue, migrating workspace %s "
+            "on the shared workers",
+            organization.source_id,
+            workspace.id,
+        )
+        return None
+    queue = organization.celery_queue
+    if queue not in settings.CELERY_DEDICATED_QUEUES:
+        logger.warning(
+            "Queue %s of organization %s is not in CELERY_DEDICATED_QUEUES, "
+            "migrating workspace %s on the shared workers",
+            queue,
+            organization.source_id,
+            workspace.id,
+        )
+        return None
+    logger.info(
+        "Migrating workspace %s of organization %s on queue %s",
+        workspace.id,
+        organization.source_id,
+        queue,
+    )
+    return queue
+
+
 def push_workspace_task(workspace, user):
     # Create Celery task.
-    result = export.delay(
-        data={
-            "workspace": WorkspaceSerializer(workspace).data,
-            "user": UserSerializer(user).data,
-        }
+    result = export.apply_async(
+        kwargs={
+            "data": {
+                "workspace": WorkspaceSerializer(workspace).data,
+                "user": UserSerializer(user).data,
+            }
+        },
+        queue=migration_queue(workspace),
     )
     # Fetch task from db created by django-celery-results.
     db_result = TaskResult.objects.get(task_id=result.id)
