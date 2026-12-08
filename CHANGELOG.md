@@ -10,13 +10,17 @@ and this project adheres to
 
 ### Fixed
 
-- frontend: fix alert adress link 
+- frontend: fix alert adress link
 - frontend: admin views show connected users instead of managers
 - frontend: keep query string when redirecting to login
 
 ### Security
 
 - docker: bump Python to 3.14.11-alpine and psycopg to 3.3.10 #355
+
+### Changed
+
+- backend: check the source token before an organization sync #350
 
 ## [v0.16.1] - 2026-12-08
 

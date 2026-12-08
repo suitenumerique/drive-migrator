@@ -82,6 +82,7 @@
       "La synchronisation prend plus de temps que prévu. Réessayez dans quelques instants.": "Synchronization is taking longer than expected. Try again in a moment.",
       "Vous n’administrez pas cette organisation.": "You do not administer this organization.",
       "L'actualisation a échoué. Veuillez réessayer.": "The refresh failed. Please try again.",
+      "Votre session Resana a expiré. Reconnectez-vous pour actualiser les espaces.": "Your Resana session has expired. Log in again to refresh the spaces.",
       "Connectés au migrateur : {{connected}} sur {{managers}}": "Connected to the migrator: {{connected}} of {{managers}}"
     }
   },
@@ -172,6 +173,7 @@
       "La synchronisation prend plus de temps que prévu. Réessayez dans quelques instants.": "La synchronisation prend plus de temps que prévu. Réessayez dans quelques instants.",
       "Vous n’administrez pas cette organisation.": "Vous n’administrez pas cette organisation.",
       "L'actualisation a échoué. Veuillez réessayer.": "L'actualisation a échoué. Veuillez réessayer.",
+      "Votre session Resana a expiré. Reconnectez-vous pour actualiser les espaces.": "Votre session Resana a expiré. Reconnectez-vous pour actualiser les espaces.",
       "Connectés au migrateur : {{connected}} sur {{managers}}": "Connectés au migrateur : {{connected}} sur {{managers}}"
     }
   }

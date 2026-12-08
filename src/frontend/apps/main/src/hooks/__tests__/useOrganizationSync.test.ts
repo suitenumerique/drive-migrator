@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 
 import { fetchAPI } from '@/api/fetchApi';
+import { RESANA_RETURN_STORAGE_KEY } from '@/core/migrationTarget';
 import { AdminOrganization } from '@/hooks/useAdminContext';
 
 import { useOrganizationSync } from '../useOrganizationSync';
@@ -335,6 +336,55 @@ describe('useOrganizationSync', () => {
 
     expect(result.current.feedback.kind).toBe('syncing');
     expect(refreshContext).toHaveBeenCalled();
+  });
+
+  it('asks the admin to reconnect when the Resana token is invalid', async () => {
+    mockFetchAPI.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      json: () => Promise.resolve({ error_name: 'ResanaTokenRequired' }),
+    } as Response);
+    const refreshContext = jest.fn().mockResolvedValue(ready);
+    const { result } = renderHook(() =>
+      useOrganizationSync({
+        organizationId: 'org-a',
+        organizations,
+        refreshContext,
+        onSyncComplete: jest.fn(),
+      }),
+    );
+
+    await act(async () => {
+      await result.current.startSync();
+    });
+
+    expect(result.current.feedback).toEqual({ kind: 'reconnect' });
+    expect(result.current.syncing).toBe(false);
+    expect(refreshContext).not.toHaveBeenCalled();
+  });
+
+  it('keeps no return path when the Resana login cannot start', async () => {
+    mockFetchAPI.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      json: () => Promise.resolve({}),
+    } as Response);
+    const { result } = renderHook(() =>
+      useOrganizationSync({
+        organizationId: 'org-a',
+        organizations,
+        refreshContext: jest.fn().mockResolvedValue(ready),
+        onSyncComplete: jest.fn(),
+      }),
+    );
+
+    await act(async () => {
+      await result.current.reconnect();
+    });
+
+    expect(mockFetchAPI.mock.calls[0][0]).toBe('resana/auth/connect');
+    expect(sessionStorage.getItem(RESANA_RETURN_STORAGE_KEY)).toBeNull();
+    expect(result.current.feedback.kind).toBe('error');
   });
 
   it('reports a network error and lets the admin retry', async () => {

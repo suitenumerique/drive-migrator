@@ -95,6 +95,7 @@ const board = (organizationId: string) => (
     syncing={false}
     syncFeedback={{ kind: 'idle' }}
     onDismissSyncFeedback={jest.fn()}
+    onReconnect={jest.fn()}
     dataRevision={0}
   />
 );
