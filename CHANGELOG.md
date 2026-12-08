@@ -8,6 +8,8 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [v0.16.1] - 2026-12-08
+
 ### Fixed
 
 - fronted: admin route to org-admin
@@ -262,7 +264,8 @@ and this project adheres to
 
 - delete unused var in Makefile
 
-[unreleased]: https://github.com/suitenumerique/drive-migrator/compare/v0.16.0...main
+[unreleased]: https://github.com/suitenumerique/drive-migrator/compare/v0.16.1...main
+[v0.16.1]: https://github.com/suitenumerique/drive-migrator/releases/v0.16.1
 [v0.16.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.16.0
 [v0.15.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.15.0
 [v0.14.1]: https://github.com/suitenumerique/drive-migrator/releases/v0.14.1
