@@ -332,15 +332,22 @@ export const WorkspacesToMigrate = ({
             type={VariantType.ERROR}
             className="workspaces-to-migrate__alert"
           >
-            {t(
-              "Si un espace est en erreur, c'est qu'il y a eu un problème inattendu lors de la migration. Contactez le support du Migrateur pour obtenir de l'aide.",
-            )}
-            {helpContactEmail && (
-              <>
-                {' '}
-                <a href={`mailto:${helpContactEmail}`}>{helpContactEmail}</a>
-              </>
-            )}
+            <p>
+              {t(
+                "Si un espace est en erreur, c'est qu'il y a eu un problème inattendu lors de la migration. Contactez le support du Migrateur pour obtenir de l'aide.",
+              )}
+              {helpContactEmail && (
+                <>
+                  {' '}
+                  <a
+                    className="alert__link"
+                    href={`mailto:${helpContactEmail}`}
+                  >
+                    {helpContactEmail}
+                  </a>
+                </>
+              )}
+            </p>
           </Alert>
         )}
 
