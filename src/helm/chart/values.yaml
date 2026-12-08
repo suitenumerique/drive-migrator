@@ -106,7 +106,7 @@ frontend:
 
 celery:
   command:
-    - "/bin/bash"
+    - "/bin/sh"
     - "-c"
     - "celery -A main.celery_app worker --concurrency=1 -l INFO"
   args: []
@@ -151,7 +151,7 @@ celeryDedicatedWorkers: []
 celeryAdminSync:
   enabled: true
   command:
-    - "/bin/bash"
+    - "/bin/sh"
     - "-c"
     - "celery -A main.celery_app worker -Q admin-sync --concurrency=1 -l INFO"
   args: []
