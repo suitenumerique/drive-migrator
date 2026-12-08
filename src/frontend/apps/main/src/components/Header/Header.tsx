@@ -41,10 +41,10 @@ export const Header = () => {
                 {t('Mes espaces')}
               </Button>
               <Button
-                href="/admin/"
+                href="/org-admin/"
                 className="header__view"
                 variant="tertiary"
-                aria-current={pathname === '/admin' ? 'page' : undefined}
+                aria-current={pathname === '/org-admin' ? 'page' : undefined}
                 icon={
                   <span className="material-icons">admin_panel_settings</span>
                 }

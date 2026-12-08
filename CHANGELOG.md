@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Fixed
+
+- fronted: admin route to org-admin
+
 ## [v0.16.0] - 2026-12-08
 
 ### Added

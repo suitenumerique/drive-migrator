@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { fetchAPI } from '@/api/fetchApi';
-import { lastSyncAdvanced } from '@/app/admin/sync';
+import { lastSyncAdvanced } from '@/app/org-admin/sync';
 import { AdminContextResult, AdminOrganization } from '@/hooks/useAdminContext';
 
 const POLL_MS = 5000;

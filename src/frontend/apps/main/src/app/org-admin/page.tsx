@@ -48,7 +48,7 @@ const AdminPageContent = () => {
       result.data.organizations.map((organization) => organization.id),
     );
     if (target) {
-      router.replace(`/admin/?organization=${encodeURIComponent(target)}`);
+      router.replace(`/org-admin/?organization=${encodeURIComponent(target)}`);
     }
   }, [organizationId, result, router]);
 
@@ -120,7 +120,7 @@ const AdminPageContent = () => {
       organizations={result.data.organizations}
       organizationId={organizationId}
       onOrganizationChange={(id) =>
-        router.replace(`/admin/?organization=${encodeURIComponent(id)}`)
+        router.replace(`/org-admin/?organization=${encodeURIComponent(id)}`)
       }
       onSyncRequest={() => void startSync()}
       syncing={syncing}
