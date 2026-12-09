@@ -208,7 +208,12 @@ class AdminOrganizationSynchronizeStatusAPIView(APIView):
     def get(self, request, source_id, task_id):
         """Return the state of one queued organization refresh."""
         organization = require_organization(request.user, source_id)
-        if sync_task_organization(task_id) != organization.source_id:
+        # The task may have been queued under the portal id before a merge.
+        task_organization = sync_task_organization(task_id)
+        if not task_organization or task_organization not in (
+            organization.source_id,
+            organization.portal_id,
+        ):
             raise APIException("NotOrganizationAdmin")
         status = (
             TaskResult.objects.filter(task_id=task_id)

@@ -356,7 +356,8 @@ class SourceManager:
         backend = self.get_backend()
         # The source knows the organization by its portal id when one is
         # stored; source_id may be a GED uuid or an id set by hand.
-        stored = Organization.objects.filter(source_id=organization_id).first()
+        # A sync queued before a merge still names the row by its portal id.
+        stored = Organization.find_by_external_id(organization_id)
         source_organization_id = (stored and stored.portal_id) or organization_id
         entries = backend.get_organization_workspaces(user, source_organization_id)
         now = timezone.now()
@@ -364,11 +365,14 @@ class SourceManager:
         with transaction.atomic():
             # The lock serializes two refreshes of one organization, so they
             # do not both create the same placeholder rows.
-            organization = (
-                Organization.objects.select_for_update()
-                .filter(source_id=organization_id)
-                .first()
-            )
+            # Looked up again: a merge may have deleted `stored` since.
+            organization = Organization.find_by_external_id(organization_id)
+            if organization is not None:
+                organization = (
+                    Organization.objects.select_for_update()
+                    .filter(pk=organization.pk)
+                    .first()
+                )
             if organization is None:
                 # Only a new row takes organization_id as its portal id. A
                 # stored row keeps its own: it may come from the GED namespace.

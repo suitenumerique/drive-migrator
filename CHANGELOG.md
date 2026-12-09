@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Fixed
+
+- backend: merge organizations duplicated by the GED and portal syncs
+
 ## [v0.17.0] - 2026-12-11
 
 ### Added

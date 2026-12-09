@@ -16,12 +16,14 @@ from django.db import IntegrityError, models, transaction
 from django.utils.functional import lazy
 from django.utils.translation import gettext_lazy as _
 
+import structlog
 from django_celery_results.models import TaskResult
 from timezone_field import TimeZoneField
 
 from core.backends.destination import DestinationRegistry
 
 logger = getLogger(__name__)
+struct_logger = structlog.get_logger(__name__)
 
 
 # pylint: disable-next=fixme
@@ -119,9 +121,9 @@ class Organization(BaseModel):
         """Return the organization for this id, creating it when missing.
 
         Looks up source_id, then portal_id. The two namespaces are distinct
-        (portal numeric id vs GED uuid); a row is reused only when the strings
-        happen to be equal. A different id stays a second row. An empty name
-        does not replace a stored one.
+        (portal numeric id vs GED uuid) and no API maps one to the other, so
+        the row of the other sync is then found by its name (see
+        merge_name_twin). An empty name does not replace a stored one.
 
         `from_portal` says the id is a portal id: a new row also stores it as
         portal_id, and a stored row without one gets it. A GED id is never
@@ -130,17 +132,21 @@ class Organization(BaseModel):
         Two syncs can create the same organization at once: the loser of the
         unique constraint reads the row the winner stored.
         """
-        organization = cls._find_by_external_id(external_id)
+        organization = cls.find_by_external_id(external_id)
+        if organization is None and name:
+            # The other sync may already know it under its name: reuse that row
+            # instead of creating one merge_name_twin() would delete at once.
+            organization = cls._adopt_name_twin(external_id, name, from_portal)
         if organization is None:
             try:
                 with transaction.atomic():
-                    return cls.objects.create(
+                    organization = cls.objects.create(
                         source_id=external_id,
                         name=name or external_id,
                         portal_id=external_id if from_portal else None,
                     )
             except (IntegrityError, ValidationError):
-                organization = cls._find_by_external_id(external_id)
+                organization = cls.find_by_external_id(external_id)
                 if organization is None:
                     raise
         changed = False
@@ -152,10 +158,156 @@ class Organization(BaseModel):
             changed = True
         if changed:
             organization.save()
-        return organization
+        if not name:
+            # A name made up from the id never matches the other sync's row.
+            return organization
+        with transaction.atomic():
+            return cls.merge_name_twin(organization)
 
     @classmethod
-    def _find_by_external_id(cls, external_id: str):
+    def _adopt_name_twin(cls, external_id: str, name: str, from_portal: bool):
+        """The other namespace's row named `name`, taking `external_id`, or None.
+
+        A GED row gets the portal id below, in from_external_id. A portal row
+        takes the GED id as source_id through reconcile().
+        """
+        twin = cls._twin_by_name(name, portal_side=not from_portal)
+        if twin is None or from_portal:
+            return twin
+        with transaction.atomic():
+            return cls.reconcile(twin, external_id)
+
+    @classmethod
+    def merge_name_twin(cls, organization):
+        """Merge `organization` with the row the other sync stored under its name.
+
+        A portal row (source_id is the portal id) and a GED row (no portal_id)
+        of the same name are one organization: reconcile() keeps the GED row
+        with the portal id. Nothing happens when the name is not unique on the
+        other side (logged). Must run in a transaction. Returns the kept row.
+        """
+        if not organization.portal_id:
+            portal = cls._twin_by_name(
+                organization.name, portal_side=True, exclude_pk=organization.pk
+            )
+            if portal is None:
+                return organization
+            return cls.reconcile(portal, organization.source_id)
+        if organization.source_id != organization.portal_id:
+            return organization
+        ged = cls._twin_by_name(
+            organization.name, portal_side=False, exclude_pk=organization.pk
+        )
+        if ged is None:
+            return organization
+        return cls.reconcile(organization, ged.source_id)
+
+    @classmethod
+    def _twin_by_name(cls, name: str, *, portal_side: bool, exclude_pk=None):
+        """The only row of the other namespace named `name`, or None."""
+        rows = cls.objects.filter(name=name).exclude(pk=exclude_pk)
+        if portal_side:
+            rows = rows.filter(portal_id__isnull=False, source_id=models.F("portal_id"))
+        else:
+            rows = rows.filter(portal_id__isnull=True)
+        rows = list(rows[:2])
+        if len(rows) > 1:
+            struct_logger.warning(
+                "organization_name_twin_ambiguous",
+                organization_name=name,
+                portal_side=portal_side,
+            )
+            return None
+        return rows[0] if rows else None
+
+    @classmethod
+    def reconcile(cls, portal_organization, ged_id: str, ged_name: str = ""):
+        """Make `portal_organization` and the GED id `ged_id` one row.
+
+        The portal (admin sync) and the GED (animator sync) know an
+        organization by two ids, and no API maps one to the other: the two
+        rows are paired by their name (merge_name_twin). The kept row has the
+        GED uuid as source_id and the portal id as portal_id.
+
+        With no row for `ged_id`, the portal row takes it as source_id.
+        Otherwise the portal row is merged into the GED row: its workspaces,
+        admins and last_sync move there and it is deleted. A row already
+        linked to another id on either side is left as is (logged).
+
+        Must run in a transaction. Returns the kept row.
+        """
+        portal_id = portal_organization.portal_id
+        if not portal_id:
+            return portal_organization
+        portal_organization = cls._locked_portal_row(portal_organization, ged_id)
+        log = struct_logger.bind(
+            organization_id=str(portal_organization.pk),
+            portal_id=portal_id,
+            ged_id=ged_id,
+        )
+        source_id = portal_organization.source_id
+        if source_id == ged_id or source_id != portal_id:
+            if source_id != ged_id:
+                log.warning(
+                    "organization_reconcile_skipped",
+                    reason="portal_row_has_another_ged_id",
+                    source_id=source_id,
+                )
+            return portal_organization
+        ged_organization = (
+            cls.objects.select_for_update().filter(source_id=ged_id).first()
+        )
+        if ged_organization is None:
+            portal_organization.source_id = ged_id
+            portal_organization.save()
+            log.info("organization_ged_id_adopted")
+            return portal_organization
+        if ged_organization.portal_id:
+            # Equal: a concurrent sync already merged this pair.
+            if ged_organization.portal_id == portal_id:
+                return ged_organization
+            log.warning(
+                "organization_reconcile_skipped",
+                reason="ged_row_has_another_portal_id",
+                ged_organization_id=str(ged_organization.pk),
+                ged_portal_id=ged_organization.portal_id,
+            )
+            return portal_organization
+        moved = portal_organization.workspaces.update(organization=ged_organization)
+        ged_organization.admins.add(*portal_organization.admins.all())
+        last_syncs = [
+            value
+            for value in (ged_organization.last_sync, portal_organization.last_sync)
+            if value is not None
+        ]
+        ged_organization.last_sync = max(last_syncs) if last_syncs else None
+        ged_organization.name = (
+            portal_organization.name or ged_name or ged_organization.name
+        )
+        portal_organization.delete()
+        ged_organization.portal_id = portal_id
+        ged_organization.save()
+        log.info(
+            "organization_merged",
+            kept_organization_id=str(ged_organization.pk),
+            workspaces_moved=moved,
+        )
+        return ged_organization
+
+    @classmethod
+    def _locked_portal_row(cls, portal_organization, ged_id: str):
+        """Lock and re-read the portal row a concurrent sync may have merged."""
+        locked = (
+            cls.objects.select_for_update().filter(pk=portal_organization.pk).first()
+        )
+        if locked is not None:
+            return locked
+        return cls.find_by_external_id(ged_id) or cls.find_by_external_id(
+            portal_organization.portal_id
+        )
+
+    @classmethod
+    def find_by_external_id(cls, external_id: str):
         """The row whose source_id, else portal_id, is `external_id`."""
         organization = cls.objects.filter(source_id=external_id).first()
         if organization is None:
@@ -504,8 +656,15 @@ class User(AbstractBaseUser, BaseModel, auth_models.PermissionsMixin):
         mail.send_mail(subject, message, from_email, [self.email], **kwargs)
 
     def get_administered_organization(self, source_id: str) -> Organization | None:
-        """Return the organization with this source_id if self is one of its admins."""
-        return self.administered_organizations.filter(source_id=source_id).first()
+        """Return the organization with this id if self is one of its admins.
+
+        The portal id is also accepted: a page opened before the organization
+        was merged with its GED row still names it by the portal id.
+        """
+        return (
+            self.administered_organizations.filter(source_id=source_id).first()
+            or self.administered_organizations.filter(portal_id=source_id).first()
+        )
 
     def administers(self, organization: Organization | None) -> bool:
         """True when self is one of the admins of `organization`."""

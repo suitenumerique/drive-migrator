@@ -460,17 +460,98 @@ def test_ged_reuses_the_portal_organization_when_the_ids_match(settings):
     assert Workspace.objects.get(source_id="ws-org").organization == portal
 
 
-def test_ged_creates_a_row_when_its_id_differs(settings):
-    """A GED id that is not the portal id stays its own organization."""
+def test_ged_creates_a_row_when_its_id_and_name_differ(settings):
+    """A GED organization with no portal twin of its name stays its own row."""
     settings.SOURCE_BACKEND = GED_SOURCE_PATH
     _GedSource.organization_id = "03-01-abc"
-    OrganizationFactory(source_id="12", portal_id="12", name="Mairie")
+    OrganizationFactory(source_id="12", portal_id="12", name="Préfecture")
     SourceManager().synchronize(UserFactory())
 
     assert Organization.objects.count() == 2
     created = Organization.objects.get(source_id="03-01-abc")
     assert created.portal_id is None
     assert created.name == "Mairie"
+
+
+def test_ged_takes_over_the_portal_organization_of_its_name(settings):
+    """The animator sync gives its GED id to the portal row of the same name."""
+    settings.SOURCE_BACKEND = GED_SOURCE_PATH
+    _GedSource.organization_id = "03-01-abc"
+    admin = UserFactory()
+    OrganizationFactory(source_id="12", portal_id="12", name="Mairie").admins.add(admin)
+
+    SourceManager().synchronize(UserFactory())
+
+    organization = Organization.objects.get()
+    assert organization.source_id == "03-01-abc"
+    assert organization.portal_id == "12"
+    assert list(organization.admins.all()) == [admin]
+    assert Workspace.objects.get(source_id="ws-org").organization == organization
+
+
+def test_ged_leaves_portal_homonyms_apart(settings):
+    """Two portal rows of one name: none is picked."""
+    settings.SOURCE_BACKEND = GED_SOURCE_PATH
+    _GedSource.organization_id = "03-01-abc"
+    OrganizationFactory(source_id="12", portal_id="12", name="Mairie")
+    OrganizationFactory(source_id="13", portal_id="13", name="Mairie")
+
+    SourceManager().synchronize(UserFactory())
+
+    assert Organization.objects.count() == 3
+    assert Organization.objects.get(source_id="03-01-abc").portal_id is None
+
+
+def test_admin_sync_reuses_the_ged_organization_of_its_name(settings, monkeypatch):
+    """sync_administered_organizations gives the portal id to the GED row."""
+    settings.RESANA_WEB_ENDPOINT = "https://resana.example"
+    settings.SOURCE_BACKEND = RESANA_BACKEND
+    user = UserFactory()
+    ged = OrganizationFactory(source_id="03-01-abc", portal_id=None, name="Mairie")
+    space = WorkspaceFactory(organization=ged)
+
+    members = MagicMock()
+    monkeypatch.setattr("core.sources.resana.backend.ResanaTokenManager", MagicMock())
+    monkeypatch.setattr("core.sources.resana.backend.ResanaMembersClient", members)
+    members.return_value.get_administered_organizations.return_value = [
+        {"id": 12, "name": "Mairie", "type": "licence"},
+        {"id": 13, "name": "Autre", "type": "licence"},
+    ]
+
+    SourceManager().sync_administered_organizations(user)
+
+    ged.refresh_from_db()
+    assert Organization.objects.count() == 2
+    assert ged.source_id == "03-01-abc"
+    assert ged.portal_id == "12"
+    assert user in ged.admins.all()
+    space.refresh_from_db()
+    assert space.organization == ged
+    assert Organization.objects.get(source_id="13").portal_id == "13"
+
+
+def test_admin_sync_merges_a_stored_portal_row_into_its_ged_twin(settings, monkeypatch):
+    """A duplicate stored before the fix is merged on the next admin sync."""
+    settings.RESANA_WEB_ENDPOINT = "https://resana.example"
+    settings.SOURCE_BACKEND = RESANA_BACKEND
+    user = UserFactory()
+    ged = OrganizationFactory(source_id="03-01-abc", portal_id=None, name="Mairie")
+    portal = OrganizationFactory(source_id="12", portal_id="12", name="Mairie")
+    portal.admins.add(user)
+
+    members = MagicMock()
+    monkeypatch.setattr("core.sources.resana.backend.ResanaTokenManager", MagicMock())
+    monkeypatch.setattr("core.sources.resana.backend.ResanaMembersClient", members)
+    members.return_value.get_administered_organizations.return_value = [
+        {"id": 12, "name": "Mairie", "type": "licence"},
+    ]
+
+    SourceManager().sync_administered_organizations(user)
+
+    assert list(Organization.objects.all()) == [ged]
+    ged.refresh_from_db()
+    assert ged.portal_id == "12"
+    assert list(user.administered_organizations.all()) == [ged]
 
 
 class _ResanaListing(ResanaSourceBackend):
@@ -749,3 +830,15 @@ def test_org_sync_links_no_ged_row_when_the_match_is_unsure(
     ged.refresh_from_db()
     assert ged.portal_id is None
     assert Workspace.objects.filter(source_id="portal:4521").exists()
+
+
+def test_org_sync_after_a_merge_reads_the_row_by_its_portal_id(monkeypatch, settings):
+    """A sync queued under the portal id refreshes the merged row, not a new one."""
+    organization = OrganizationFactory(source_id="03-01-abc", portal_id="12")
+
+    _sync_organization(monkeypatch, settings, [{"id": "4521", "nom": "Shared"}])
+
+    assert Organization.objects.count() == 1
+    organization.refresh_from_db()
+    assert organization.last_sync is not None
+    assert Workspace.objects.get(portal_id="4521").organization == organization

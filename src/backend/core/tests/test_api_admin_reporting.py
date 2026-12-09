@@ -781,6 +781,29 @@ def test_synchronize_status_refuses_a_task_of_another_organization(client):
         assert response.json()["error_name"] == "NotOrganizationAdmin"
 
 
+@reporting
+@pytest.mark.usefixtures("local_cache")
+def test_synchronize_status_follows_a_task_queued_before_a_merge(client):
+    """A refresh queued under the portal id is still reported once merged."""
+    user = factories.UserFactory()
+    client.force_login(user)
+    organization = factories.OrganizationFactory(source_id="12", portal_id="12")
+    organization.admins.add(user)
+    task_id, _ = claim_organization_sync("12")
+    organization.source_id = "03-01-abc"
+    organization.save()
+    TaskResult.objects.create(task_id=task_id, status="SUCCESS")
+
+    by_portal = client.get(SYNCHRONIZE_STATUS.format(source_id="12", task_id=task_id))
+    by_ged = client.get(
+        SYNCHRONIZE_STATUS.format(source_id="03-01-abc", task_id=task_id)
+    )
+
+    for response in (by_portal, by_ged):
+        assert response.status_code == 200
+        assert response.json() == {"state": "success"}
+
+
 @pytest.mark.usefixtures("disable_admin_reporting")
 def test_synchronize_status_flag_off(client):
     """An inactive flag refuses the status route."""
