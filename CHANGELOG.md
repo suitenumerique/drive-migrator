@@ -8,11 +8,15 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Fixed
+
+- frontend: fix alert adress link 
+
 ## [v0.16.1] - 2026-12-08
 
 ### Fixed
 
-- fronted: admin route to org-admin
+- frontend: admin route to org-admin
 
 ## [v0.16.0] - 2026-12-08
 
