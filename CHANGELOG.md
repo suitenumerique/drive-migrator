@@ -23,6 +23,7 @@ and this project adheres to
 ### Fixed
 
 - 🐛(backend) read the migration runs in the organization reporting #373
+- 🐛(backend) export only a migration run still pending #374
 
 ## [v0.18.0] - 2026-12-16
 

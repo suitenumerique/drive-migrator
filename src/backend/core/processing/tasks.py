@@ -256,7 +256,10 @@ def export(self, data):  # pylint: disable=unused-argument
     logger.info(
         "Workspace title: %s, destination: %s", workspace.title, run.destination
     )
-    run.set_status(MigrationRun.Status.PROCESSING)
+    if not run.mark_processing():
+        # migration_run_id is bound in the contextvars above.
+        logger.warning("migration_run_not_pending", status=run.status)
+        return False
     # A run retried from the admin starts again from scratch.
     run.reset_errors()
     RejectedFilesArchive.clear_previous_runs(run)
@@ -395,7 +398,10 @@ def _finished_task_run(sender):
 
 
 @task_success.connect
-def task_success(sender=None, **kwargs):  # pylint: disable=unused-argument
+def task_success(sender=None, result=None, **kwargs):  # pylint: disable=unused-argument
+    if result is False:
+        # export() did not start the run: nothing migrated, nothing to clean.
+        return
     found = _finished_task_run(sender)
     if found is None:
         return

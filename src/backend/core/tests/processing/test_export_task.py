@@ -3,12 +3,14 @@
 # pylint: disable=redefined-outer-name  # pytest fixtures intentionally shadow outer names
 
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, patch
 
 from django.utils import timezone
 
 import pytest
 from django_celery_results.models import TaskResult
+from structlog.testing import capture_logs
 
 from core import factories
 from core.backends.source import SourceFile, SourceFolder
@@ -134,6 +136,32 @@ def test_export_loads_the_run_and_marks_it_processing():
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "status", [MigrationRun.Status.CLEARED, MigrationRun.Status.PROCESSING]
+)
+def test_export_leaves_a_run_no_longer_pending(status, monkeypatch):
+    """A run cleared, or already started, while its task waited is not migrated."""
+    run = factories.MigrationRunFactory(status=status)
+    begun = []
+    source = SimpleNamespace(begin_export=begun.append)
+    monkeypatch.setattr(
+        "core.processing.tasks.SourceManager",
+        lambda: SimpleNamespace(get_backend=lambda: source),
+    )
+
+    with capture_logs() as logs:
+        result = export({"migration_run": {"id": str(run.id)}})  # pylint: disable=no-value-for-parameter
+
+    assert result is False
+    assert not begun
+    run.refresh_from_db()
+    assert run.status == status
+    assert {"event": "migration_run_not_pending", "status": status} in [
+        {key: log.get(key) for key in ("event", "status")} for log in logs
+    ]
+
+
+@pytest.mark.django_db
 def test_export_queued_before_migration_runs_takes_the_run_in_progress():
     """A task queued before MigrationRun only names its workspace: it migrates
     the run in progress of that workspace."""
@@ -255,7 +283,7 @@ def test_export_marks_the_run_processing_before_starting(run):
     source_backend = MagicMock()
 
     def check_processing(_run):
-        run.set_status.assert_called_once_with(MigrationRun.Status.PROCESSING)
+        run.mark_processing.assert_called_once_with()
         raise RuntimeError("stop")
 
     source_backend.begin_export.side_effect = check_processing
@@ -703,6 +731,21 @@ def test_task_success_handler_cleans_up(run):
 
     mock_cleanup.assert_called_once_with(run.workspace)
     run.set_status.assert_not_called()
+
+
+def test_task_success_handler_skips_an_export_that_did_not_start(run, monkeypatch):
+    """An export that left its run alone has nothing to report or clean."""
+    sender, _extra_task = _finished_task(run)
+    handled = []
+    monkeypatch.setattr("core.processing.tasks.cleanup_workspace_dir", handled.append)
+    monkeypatch.setattr(
+        "core.processing.tasks.capture_migration_finished",
+        lambda *args: handled.append(args),
+    )
+
+    task_success_handler(sender=sender, result=False)
+
+    assert not handled
 
 
 def test_task_success_handler_skips_tasks_without_run(run):
