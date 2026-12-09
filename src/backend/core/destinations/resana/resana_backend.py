@@ -9,7 +9,7 @@ from celery.utils.log import get_task_logger
 
 from core.destinations.resana.s3_resana_manager import S3ResanaManager
 from core.mails_manager import MailsManager
-from core.models import ResanaEmailMapping, User, Workspace
+from core.models import MigrationRun, ResanaEmailMapping, User, Workspace
 from core.processing.folder_creator import FolderCreator
 from core.retrying_session import RetryingSession
 from core.utils import truncate_folder_and_file_names
@@ -53,8 +53,8 @@ class ResanaBackend:
         mapping = self.get_mapping_from_email(user.email)
         return mapping.resana_organization_uuid
 
-    def get_error_details(self, workspace: Workspace):
-        job_id = workspace.get_destination_metadata("resana").get("job_id")
+    def get_error_details(self, run: MigrationRun):
+        job_id = run.destination_metadata.get("job_id")
         if not job_id:
             raise ValueError("Workspace must have a resana job id")
         response = self.request(
@@ -64,14 +64,14 @@ class ResanaBackend:
         )
         return response.json()
 
-    def retry_job(self, workspace: Workspace):
-        job_id = workspace.get_destination_metadata("resana").get("job_id")
+    def retry_job(self, run: MigrationRun):
+        job_id = run.destination_metadata.get("job_id")
         if not job_id:
             raise ValueError("Workspace must have a resana job id")
         response = self.request("post", f"/jobs/{job_id}/retry", json={})
 
-        workspace.set_destination_status("resana", Workspace.Status.PENDING)
-        workspace.save()
+        # The job runs again: refresh_resana_jobs polls the run until it ends.
+        run.set_status(MigrationRun.Status.PROCESSING)
 
         return response.json()
 
@@ -94,12 +94,12 @@ class ResanaBackend:
         get_logger().info("User found: %s", user)
         return user
 
-    def add_admin(self, workspace: Workspace, user):
-        resana_id = workspace.get_destination_metadata("resana").get("id")
+    def add_admin(self, run: MigrationRun, user):
+        resana_id = run.destination_metadata.get("id")
         if not resana_id:
             raise ValueError("Workspace not created in Resana")
 
-        get_logger().info("Adding admin to %s %s ...", resana_id, workspace.title)
+        get_logger().info("Adding admin to %s %s ...", resana_id, run.workspace.title)
         response = self.request(
             "post",
             "/api-workspaces/members",
@@ -120,9 +120,10 @@ class ResanaBackend:
         organizations = data["hydra:member"]
         return organizations
 
-    def create_workspace(self, workspace: Workspace, user: User):
-        if workspace.get_destination_metadata("resana").get("id"):
+    def create_workspace(self, run: MigrationRun):
+        if run.destination_metadata.get("id"):
             raise ValueError("Workspace already created in Resana")
+        workspace, user = run.workspace, run.user
 
         # Fetch resana user to make sure it exists before proceeding to upload.
         resana_user = self.fetch_user(user)
@@ -162,11 +163,11 @@ class ResanaBackend:
         get_logger().info(json.dumps(workspace_data, indent=2))
 
         resana_id = workspace_data["uuid"]
-        workspace.set_destination_metadata("resana", {"id": resana_id})
-        workspace.save()
+        run.destination_metadata = {"id": resana_id}
+        run.save(update_fields=["destination_metadata", "updated_at"])
 
         # Add user as admin.
-        self.add_admin(workspace, resana_user)
+        self.add_admin(run, resana_user)
 
         # Create job.
         response = self.request(
@@ -182,32 +183,33 @@ class ResanaBackend:
         get_logger().info(json.dumps(response.json(), indent=2))
         job_data = response.json()
 
-        resana_meta = workspace.get_destination_metadata("resana")
-        resana_meta["job_id"] = job_data["uuid"]
-        workspace.set_destination_metadata("resana", resana_meta)
-        workspace.save()
+        run.destination_metadata["job_id"] = job_data["uuid"]
+        run.save(update_fields=["destination_metadata", "updated_at"])
 
-    def fetch_job(self, workspace: Workspace):
-        job_id = workspace.get_destination_metadata("resana").get("job_id")
+    def fetch_job(self, run: MigrationRun):
+        job_id = run.destination_metadata.get("job_id")
         if not job_id:
             raise ValueError("Workspace has no job id")
 
-        get_logger().info("Fetching job of %s %s ...", workspace.id, workspace.title)
+        get_logger().info(
+            "Fetching job of %s %s ...", run.workspace_id, run.workspace.title
+        )
         response = self.request("get", f"/jobs/{job_id}")
         job_data = response.json()
         get_logger().info(json.dumps(job_data, indent=2))
 
         return job_data
 
-    def refresh_job(self, workspace: Workspace):
-        job_id = workspace.get_destination_metadata("resana").get("job_id")
+    def refresh_job(self, run: MigrationRun):
+        job_id = run.destination_metadata.get("job_id")
         if not job_id:
             raise ValueError("Workspace has no job id")
 
-        if workspace.get_destination_status("resana") == Workspace.Status.SUCCESS:
+        if run.status == MigrationRun.Status.SUCCESS:
             raise ValueError("Workspace resana destination is already SUCCESS")
 
-        job_data = self.fetch_job(workspace)
+        workspace = run.workspace
+        job_data = self.fetch_job(run)
 
         get_logger().info(
             "Job status of %s %s: %s ...",
@@ -217,23 +219,21 @@ class ResanaBackend:
         )
 
         job_status = job_data["status"]
-        resana_meta = workspace.get_destination_metadata("resana")
-        resana_meta["files_success"] = job_data["numberOfFilesSuccess"]
-        resana_meta["files_error"] = job_data["numberOfFilesError"]
-        workspace.set_destination_metadata("resana", resana_meta)
+        run.destination_metadata["files_success"] = job_data["numberOfFilesSuccess"]
+        run.destination_metadata["files_error"] = job_data["numberOfFilesError"]
+        run.save(update_fields=["destination_metadata", "updated_at"])
 
         if job_status in ("completed", "failed"):
             get_logger().info("Setting status to success ...")
-            workspace.set_destination_status("resana", Workspace.Status.SUCCESS)
-            workspace.save()
+            run.set_status(MigrationRun.Status.SUCCESS)
 
             resana_url = "https://resana.numerique.gouv.fr/public/"
             if job_status == "completed":
                 get_logger().info("Sending resana_ready mail ...")
                 title = _(f"Votre espace {workspace.title} est prêt sur Resana !")
                 MailsManager().send_migration_mail(
-                    workspace.migration_user,
-                    workspace,
+                    run.user,
+                    run,
                     "resana_ready",
                     {"title": title, "url": resana_url},
                 )
@@ -242,8 +242,8 @@ class ResanaBackend:
                 get_logger().info("Sending resana_ready_errors mail ...")
                 title = _(f"Votre espace {workspace.title} est prêt sur Resana !")
                 MailsManager().send_migration_mail(
-                    workspace.migration_user,
-                    workspace,
+                    run.user,
+                    run,
                     "resana_ready_errors",
                     {"title": title, "url": resana_url},
                 )

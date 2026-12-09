@@ -90,9 +90,9 @@ def test_download_rejected_files_anonymous():
 def test_download_rejected_files_other_user_workspace_not_found():
     """A workspace not owned by the requesting user must not be accessible."""
     user = factories.UserFactory()
-    other_workspace = factories.WorkspaceFactory(
-        destination_metadata={"drive": {"rejected_files_s3_key": "ws.zip"}}
-    )
+    other_workspace = factories.MigrationRunFactory(
+        destination_metadata={"rejected_files_s3_key": "ws.zip"}
+    ).workspace
     client = APIClient()
     client.force_login(user)
 
@@ -115,7 +115,7 @@ def test_download_rejected_files_requires_a_known_destination(query):
 
 def test_download_rejected_files_not_found_without_zip():
     """No URL when the destination refused nothing in the last run."""
-    workspace = factories.WorkspaceFactory(destination_metadata={"drive": {}})
+    workspace = factories.MigrationRunFactory(status="SUCCESS").workspace
 
     response = _owner_client(workspace).get(_rejected_files_url(workspace))
 
@@ -124,8 +124,11 @@ def test_download_rejected_files_not_found_without_zip():
 
 def test_download_rejected_files_authenticated_owner():
     """The owner gets a presigned URL of the destination's zip."""
-    workspace = factories.WorkspaceFactory(
-        destination_metadata={"drive": {"rejected_files_s3_key": "ws.zip"}}
+    workspace = factories.WorkspaceFactory()
+    factories.MigrationRunFactory(
+        workspace=workspace,
+        status="SUCCESS",
+        destination_metadata={"rejected_files_s3_key": "ws.zip"},
     )
 
     with patch(
@@ -215,7 +218,8 @@ def test_workspace_integrity_is_null_when_latest_run_has_no_report():
 def test_list_workspaces_reads_integrity_without_extra_query_per_workspace(
     django_assert_max_num_queries,
 ):
-    """The integrity information does not add one query per listed workspace."""
+    """The integrity information and the runs do not add one query per listed
+    workspace."""
     user = factories.UserFactory()
     client = APIClient()
     client.force_login(user)
@@ -223,8 +227,10 @@ def test_list_workspaces_reads_integrity_without_extra_query_per_workspace(
         workspace = factories.WorkspaceFactory()
         user.workspaces.add(workspace)
         _run(workspace, f"t-{index}", _report(1, 2), check_passed=True)
+        factories.MigrationRunFactory(workspace=workspace, status="SUCCESS")
 
-    with django_assert_max_num_queries(3):
+    # Session, count, page of workspaces, then their runs.
+    with django_assert_max_num_queries(4):
         response = client.get("/api/v1.0/workspaces/")
 
     assert response.status_code == 200
@@ -239,9 +245,12 @@ def test_list_workspaces_is_ordered_by_status_then_title():
         ("beta", "SUCCESS"),
         ("Alpha", "SUCCESS"),
         ("gamma", "FAILURE"),
-        ("delta", "NONE"),
+        ("delta", None),
     ]:
-        user.workspaces.add(factories.WorkspaceFactory(title=title, status=status))
+        workspace = factories.WorkspaceFactory(title=title)
+        user.workspaces.add(workspace)
+        if status:
+            factories.MigrationRunFactory(workspace=workspace, status=status)
 
     response = client.get("/api/v1.0/workspaces/")
 
@@ -251,3 +260,73 @@ def test_list_workspaces_is_ordered_by_status_then_title():
         "Alpha",
         "beta",
     ]
+
+
+def test_list_workspaces_shows_the_runs():
+    """The listed values come from the latest run of each destination."""
+    user = factories.UserFactory()
+    workspace = factories.WorkspaceFactory()
+    user.workspaces.add(workspace, factories.WorkspaceFactory())
+    factories.MigrationRunFactory(
+        workspace=workspace,
+        destination="drive",
+        status="PROCESSING",
+        destination_metadata={"workspace_id": "root"},
+        is_truncated=True,
+    )
+    client = APIClient()
+    client.force_login(user)
+
+    results = client.get("/api/v1.0/workspaces/").json()["results"]
+
+    shown = {result["id"]: result for result in results}
+    assert {
+        key: shown[str(workspace.id)][key]
+        for key in (
+            "status",
+            "destination_statuses",
+            "destination_metadata",
+            "is_truncated",
+        )
+    } == {
+        "status": "PENDING",
+        "destination_statuses": {"drive": "PENDING"},
+        "destination_metadata": {"drive": {"workspace_id": "root"}},
+        "is_truncated": True,
+    }
+    other = next(r for r in results if r["id"] != str(workspace.id))
+    assert other["status"] == "NONE"
+    assert other["destination_statuses"] == {}
+
+
+@pytest.mark.parametrize("action", ["resana_error_details", "resana_retry"])
+def test_resana_actions_need_a_resana_run(action):
+    """Without a Resana run, there is no job to look at."""
+    workspace = factories.MigrationRunFactory(destination="drive").workspace
+
+    response = _owner_client(workspace).get(
+        f"/api/v1.0/workspaces/{workspace.id}/{action}/"
+    )
+
+    assert response.status_code == 404
+
+
+def test_download_archive_reads_the_archive_run(monkeypatch):
+    """The archive URL is signed for the key of the latest archive run."""
+    run = factories.MigrationRunFactory(
+        destination="archive",
+        status="SUCCESS",
+        destination_metadata={"s3_key": "workspace.zip"},
+    )
+    signed = []
+    monkeypatch.setattr(
+        "core.processing.folder_helper.ArchiveManager.get_presigned_url",
+        lambda _self, s3_key: signed.append(s3_key) or "http://s3/workspace.zip",
+    )
+
+    response = _owner_client(run.workspace).get(
+        f"/api/v1.0/workspaces/{run.workspace_id}/download_archive/"
+    )
+
+    assert response.json() == {"url": "http://s3/workspace.zip"}
+    assert signed == ["workspace.zip"]

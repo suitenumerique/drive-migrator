@@ -8,7 +8,7 @@ import pytest
 
 from core import factories
 from core.analytics import local_files_stats, posthog_capture, workspaces_counts
-from core.models import Workspace
+from core.models import MigrationRun
 
 pytestmark = pytest.mark.django_db
 
@@ -22,12 +22,11 @@ def test_posthog_capture_noop_without_key(capture):
 
 @override_settings(POSTHOG_KEY="key")
 @patch("core.analytics.posthog.capture")
-def test_posthog_capture_with_workspace(capture):
+def test_posthog_capture_with_run(capture):
     user = factories.UserFactory(email="user@example.com")
-    workspace = factories.WorkspaceFactory(
-        destination_statuses={"drive": Workspace.Status.PENDING}
-    )
-    posthog_capture("event", user, {"a": 1}, workspace=workspace)
+    run = factories.MigrationRunFactory(destination="drive")
+    workspace = run.workspace
+    posthog_capture("event", user, {"a": 1}, run=run)
     capture.assert_called_once_with(
         "event",
         distinct_id="user@example.com",
@@ -71,12 +70,15 @@ def test_local_files_stats_without_folder(tmp_path):
 
 def test_workspaces_counts():
     user = factories.UserFactory()
+    cleared = factories.MigrationRunFactory(status=MigrationRun.Status.CLEARED)
     user.workspaces.add(
         factories.WorkspaceFactory(),
-        factories.WorkspaceFactory(status=Workspace.Status.SUCCESS),
-        factories.WorkspaceFactory(status=Workspace.Status.FAILURE),
+        cleared.workspace,
+        factories.MigrationRunFactory(status=MigrationRun.Status.SUCCESS).workspace,
+        factories.MigrationRunFactory(status=MigrationRun.Status.FAILURE).workspace,
     )
+    # Workspaces the API shows without a run, the cleared ones included.
     assert workspaces_counts(user) == {
-        "workspaces_found": 3,
-        "workspaces_not_migrated": 1,
+        "workspaces_found": 4,
+        "workspaces_not_migrated": 2,
     }

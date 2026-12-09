@@ -26,7 +26,7 @@ from core.destinations.drive.drive_backend import (
     get_file_rejection,
 )
 from core.mails_manager import MailsManager
-from core.models import Workspace
+from core.models import MigrationRun
 from core.processing.integrity import Stage
 from core.processing.rejected_files import RejectedFilesArchive
 
@@ -115,14 +115,16 @@ class DriveDestinationBackend(AbstractDestinationBackend):
             return DriveUserTokenBackend(user)
         return DriveServiceAccountBackend()
 
-    def export(self, workspace, user, local_folder_path: str) -> None:
+    def export(self, run, local_folder_path: str) -> None:
+        workspace, user = run.workspace, run.user
         backend = self._make_backend(user)
         self._upload_log = _UploadLog(workspace_id=workspace.id, backend=backend)
 
         root = backend.create_folder(workspace.title)
         root_id = root["id"]
         self._upload_log.root_id = root_id
-        workspace.set_destination_metadata("drive", {"workspace_id": root_id})
+        run.destination_metadata["workspace_id"] = root_id
+        run.save(update_fields=["destination_metadata", "updated_at"])
 
         csv_path = self._write_users_csv(workspace, local_folder_path)
         try:
@@ -130,7 +132,7 @@ class DriveDestinationBackend(AbstractDestinationBackend):
         finally:
             if csv_path:
                 os.remove(csv_path)
-            RejectedFilesArchive(workspace, self).build(
+            RejectedFilesArchive(run, self).build(
                 local_folder_path, self._upload_log.rejected
             )
             # One event per run, without paths: file names may be personal data.
@@ -153,17 +155,14 @@ class DriveDestinationBackend(AbstractDestinationBackend):
             )
 
         if getattr(settings, "DRIVE_SHARE_MEMBERS", True):
-            self._share_members(backend, workspace, root_id)
+            self._share_members(backend, run, root_id)
 
         title = _("Votre espace {title} est prêt sur La Suite Drive !").format(
             title=workspace.title
         )
-        MailsManager().send_migration_mail(
-            user, workspace, "drive_ready", {"title": title}
-        )
+        MailsManager().send_migration_mail(user, run, "drive_ready", {"title": title})
 
-        workspace.set_destination_status("drive", Workspace.Status.SUCCESS)
-        workspace.save()
+        run.set_status(MigrationRun.Status.SUCCESS)
 
     def _write_users_csv(self, workspace, local_folder_path: str) -> str | None:
         """Write one email per line, with no header, so Drive can parse the file."""
@@ -175,16 +174,12 @@ class DriveDestinationBackend(AbstractDestinationBackend):
             writer.writerows([m.get("email", "")] for m in workspace.members)
         return csv_path
 
-    def _share_members(self, backend, workspace, root_id: str) -> None:
+    def _share_members(self, backend, run, root_id: str) -> None:
         """Share root_id with all relevant emails, respecting the auth mode."""
         auth_mode = getattr(settings, "DRIVE_AUTH_MODE", "service_account")
-        migration_email = (
-            workspace.migration_user.email
-            if workspace.migration_user and workspace.migration_user.email
-            else None
-        )
+        migration_email = run.user.email if run.user and run.user.email else None
 
-        # Collect all emails to share, deduplicating across migration_user + members.
+        # Collect all emails to share, deduplicating across the run's user + members.
         # In user_token mode the token holder is already owner — skip their email.
         emails_to_skip = set()
         if auth_mode == "user_token" and migration_email:
@@ -193,7 +188,7 @@ class DriveDestinationBackend(AbstractDestinationBackend):
         emails_to_share = set()
         if migration_email and migration_email not in emails_to_skip:
             emails_to_share.add(migration_email)
-        for member in workspace.members or []:
+        for member in run.workspace.members or []:
             email = member.get("email", "")
             if email and email not in emails_to_skip:
                 emails_to_share.add(email)

@@ -2,6 +2,7 @@
 # pylint: disable=redefined-outer-name
 
 import os
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -104,7 +105,7 @@ def test_get_workspace_structure_flat(backend, user):
     ws_b = next(w for w in ws if w.title == "Workspace B")
 
     workspace = type("Workspace", (), {"source_id": ws_b.id})()
-    root = backend.get_workspace_structure(workspace)
+    root = backend.get_workspace_structure(SimpleNamespace(workspace=workspace))
 
     assert isinstance(root, SourceFolder)
     assert len(root.files) == 1
@@ -118,7 +119,7 @@ def test_get_workspace_structure_nested(backend, user):
     ws_a = next(w for w in ws if w.title == "Workspace A")
 
     workspace = type("Workspace", (), {"source_id": ws_a.id})()
-    root = backend.get_workspace_structure(workspace)
+    root = backend.get_workspace_structure(SimpleNamespace(workspace=workspace))
 
     assert len(root.children) == 2
     child_names = {c.name for c in root.children}
@@ -140,7 +141,7 @@ def test_download_file_copies_to_destination(backend, user, tmp_path):
     ws_b = next(w for w in ws if w.title == "Workspace B")
 
     workspace = type("Workspace", (), {"source_id": ws_b.id})()
-    root = backend.get_workspace_structure(workspace)
+    root = backend.get_workspace_structure(SimpleNamespace(workspace=workspace))
 
     dest = str(tmp_path / "output.txt")
     backend.download_file(root.files[0], dest)
@@ -156,7 +157,7 @@ def test_download_file_uses_download_url(backend, user):
     ws_b = next(w for w in ws if w.title == "Workspace B")
 
     workspace = type("Workspace", (), {"source_id": ws_b.id})()
-    root = backend.get_workspace_structure(workspace)
+    root = backend.get_workspace_structure(SimpleNamespace(workspace=workspace))
 
     assert os.path.isabs(root.files[0].download_url)
     assert os.path.exists(root.files[0].download_url)
@@ -197,7 +198,7 @@ def test_get_workspace_structure_excludes_users_csv(settings, tmp_path):
     settings.FILESYSTEM_SOURCE_ROOT = str(tmp_path)
     fs_backend = FileSystemSourceBackend()
     workspace = type("Workspace", (), {"source_id": str(ws_dir)})()
-    root = fs_backend.get_workspace_structure(workspace)
+    root = fs_backend.get_workspace_structure(SimpleNamespace(workspace=workspace))
     file_names = {f.name_with_extension for f in root.files}
     assert "_users.csv" not in file_names
     assert "document.pdf" in file_names
@@ -219,7 +220,9 @@ def test_prepare_export_populates_workspace_members(settings, tmp_path):
     fs_backend = FileSystemSourceBackend()
     workspace = MagicMock()
     workspace.source_id = str(ws_dir)
-    fs_backend.prepare_export(workspace, str(tmp_path / "export"))
+    fs_backend.prepare_export(
+        SimpleNamespace(workspace=workspace), str(tmp_path / "export")
+    )
     assert workspace.members == [
         {"name": "Dupont", "firstName": "Jean", "email": "jean@example.com"},
         {"name": "Martin", "firstName": "Alice", "email": "alice@example.com"},
@@ -235,5 +238,7 @@ def test_prepare_export_does_nothing_when_no_users_csv(settings, tmp_path):
     fs_backend = FileSystemSourceBackend()
     workspace = MagicMock()
     workspace.source_id = str(ws_dir)
-    fs_backend.prepare_export(workspace, str(tmp_path / "export"))  # must not raise
+    fs_backend.prepare_export(
+        SimpleNamespace(workspace=workspace), str(tmp_path / "export")
+    )  # must not raise
     workspace.save.assert_not_called()

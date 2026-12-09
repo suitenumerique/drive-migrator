@@ -18,18 +18,18 @@ def test_optional_hooks_raise_not_implemented_by_default():
         name = "minimal"
         label = "Minimal Destination"
 
-        def export(self, workspace, user, local_folder_path):
+        def export(self, run, local_folder_path):
             pass
 
     dest = MinimalDest()
     with pytest.raises(NotImplementedError):
-        dest.get_download_url(workspace=None)
+        dest.get_download_url(run=None)
     with pytest.raises(NotImplementedError):
-        dest.get_error_details(workspace=None)
+        dest.get_error_details(run=None)
     with pytest.raises(NotImplementedError):
-        dest.retry(workspace=None)
+        dest.retry(run=None)
     with pytest.raises(NotImplementedError):
-        dest.poll_completion(workspace=None)
+        dest.poll_completion(run=None)
     with pytest.raises(NotImplementedError):
         dest.check_integrity(
             workspace=None, local_folder_path="/tmp", wait_for_analysis=False
@@ -43,7 +43,7 @@ def test_subclass_without_name_raises():
         class BadDest(AbstractDestinationBackend):  # pylint: disable=unused-variable
             label = "Missing Name"
 
-            def export(self, workspace, user, local_folder_path):
+            def export(self, run, local_folder_path):
                 pass
 
 
@@ -54,7 +54,7 @@ def test_subclass_without_label_raises():
         class BadDest(AbstractDestinationBackend):  # pylint: disable=unused-variable
             name = "missing-label"
 
-            def export(self, workspace, user, local_folder_path):
+            def export(self, run, local_folder_path):
                 pass
 
 
@@ -65,7 +65,7 @@ def test_describe_rejection_defaults_to_a_generic_reason():
         name = "minimal"
         label = "Minimal Destination"
 
-        def export(self, workspace, user, local_folder_path):
+        def export(self, run, local_folder_path):
             pass
 
     assert (
@@ -81,7 +81,7 @@ def test_account_hooks_default_to_no_account_required():
         name = "minimal"
         label = "Minimal Destination"
 
-        def export(self, workspace, user, local_folder_path):
+        def export(self, run, local_folder_path):
             pass
 
     dest = MinimalDest()

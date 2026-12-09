@@ -6,6 +6,7 @@
 
 import os
 import zipfile
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -211,21 +212,21 @@ def test_get_s3_resource_creates_boto3_resource(settings):
 
 
 def test_get_download_url_raises_when_no_s3_key():
-    """get_download_url() raises ValueError when the workspace has no archive s3_key."""
-    workspace = MagicMock(spec=Workspace)
-    workspace.get_destination_metadata.return_value = {}
+    """get_download_url() raises ValueError when the run has no archive s3_key,
+    or when the workspace has no archive run."""
+    run = SimpleNamespace(destination_metadata={})
 
     manager = ArchiveManager()
-    with pytest.raises(ValueError, match="does not have an archive path"):
-        manager.get_download_url(workspace)
+    for missing in (run, None):
+        with pytest.raises(ValueError, match="does not have an archive path"):
+            manager.get_download_url(missing)
 
 
 def test_get_download_url_uses_short_expiry(settings):
     """get_download_url() requests a short-lived presigned URL (not 7 days) so a leaked
     email link/log entry can't be used to download the archive long after the fact."""
     settings.AWS_S3_DOWNLOAD_URL = ""
-    workspace = MagicMock(spec=Workspace)
-    workspace.get_destination_metadata.return_value = {"s3_key": "ws.zip"}
+    run = SimpleNamespace(destination_metadata={"s3_key": "ws.zip"})
 
     with patch("core.processing.folder_helper.boto3") as mock_boto3:
         mock_client = mock_boto3.resource.return_value.meta.client
@@ -233,7 +234,7 @@ def test_get_download_url_uses_short_expiry(settings):
             "http://minio:9000/bucket/ws.zip?sig=abc"
         )
         manager = ArchiveManager()
-        manager.get_download_url(workspace)
+        manager.get_download_url(run)
 
     _, kwargs = mock_client.generate_presigned_url.call_args
     assert kwargs["ExpiresIn"] == ArchiveManager.download_url_expires_in
@@ -243,15 +244,14 @@ def test_get_download_url_uses_short_expiry(settings):
 def test_get_download_url_returns_raw_url_without_download_url_setting(settings):
     """get_download_url() returns the presigned URL as-is when AWS_S3_DOWNLOAD_URL is unset."""
     settings.AWS_S3_DOWNLOAD_URL = ""
-    workspace = MagicMock(spec=Workspace)
-    workspace.get_destination_metadata.return_value = {"s3_key": "ws.zip"}
+    run = SimpleNamespace(destination_metadata={"s3_key": "ws.zip"})
 
     presigned_url = "http://minio:9000/bucket/ws.zip?sig=abc"
 
     with patch("core.processing.folder_helper.boto3") as mock_boto3:
         mock_boto3.resource.return_value.meta.client.generate_presigned_url.return_value = presigned_url
         manager = ArchiveManager()
-        result = manager.get_download_url(workspace)
+        result = manager.get_download_url(run)
 
     assert result == presigned_url
 
@@ -259,50 +259,36 @@ def test_get_download_url_returns_raw_url_without_download_url_setting(settings)
 def test_get_download_url_replaces_netloc_when_download_url_setting_set(settings):
     """get_download_url() replaces the URL netloc with the one from AWS_S3_DOWNLOAD_URL."""
     settings.AWS_S3_DOWNLOAD_URL = "http://localhost:9001"
-    workspace = MagicMock(spec=Workspace)
-    workspace.get_destination_metadata.return_value = {"s3_key": "ws.zip"}
+    run = SimpleNamespace(destination_metadata={"s3_key": "ws.zip"})
 
     presigned_url = "http://minio:9000/bucket/ws.zip?sig=abc"
 
     with patch("core.processing.folder_helper.boto3") as mock_boto3:
         mock_boto3.resource.return_value.meta.client.generate_presigned_url.return_value = presigned_url
         manager = ArchiveManager()
-        result = manager.get_download_url(workspace)
+        result = manager.get_download_url(run)
 
     assert result.startswith("http://localhost:9001")
     assert "sig=abc" in result
 
 
 def test_upload_archive_uploads_file_and_returns_url(tmp_path, settings):
-    """upload_archive() uploads the zip to S3, stores s3_key in metadata, and returns URL."""
+    """upload_archive() uploads the zip to S3 and returns its key."""
     settings.APP_WORK_DIR = str(tmp_path)
     settings.AWS_STORAGE_BUCKET_NAME = "my-bucket"
     workspace = MagicMock(spec=Workspace)
     workspace.id = "ws-up"
-    workspace.get_destination_metadata.return_value = {"s3_key": "workspace_ws-up.zip"}
 
     # Create a real zip file for ProgressPercentage to stat
     zip_path = tmp_path / "workspace_ws-up.zip"
     zip_path.write_bytes(b"fake-zip-data")
 
-    expected_url = "http://localhost:9001/bucket/ws.zip?sig=xyz"
-
     with patch("core.processing.folder_helper.boto3") as mock_boto3:
         mock_s3 = mock_boto3.resource.return_value
-        mock_s3.meta.client.generate_presigned_url.return_value = expected_url
-
-        with patch.object(
-            ArchiveManager, "get_download_url", return_value=expected_url
-        ):
-            manager = ArchiveManager()
-            url = manager.upload_archive(workspace)
+        s3_key = ArchiveManager().upload_archive(workspace)
 
     mock_s3.Bucket.return_value.upload_file.assert_called_once()
-    workspace.set_destination_metadata.assert_called_once_with(
-        "archive", {"s3_key": "workspace_ws-up.zip"}
-    )
-    workspace.save.assert_called_once()
-    assert url == expected_url
+    assert s3_key == "workspace_ws-up.zip"
 
 
 def test_upload_file_sends_the_file_under_the_given_key(tmp_path, settings):

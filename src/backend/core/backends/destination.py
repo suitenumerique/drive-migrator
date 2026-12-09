@@ -44,7 +44,7 @@ class AbstractDestinationBackend(ABC):
     """
     Contract for any platform that can receive a migrated workspace.
 
-    `name` must be a unique slug used as key in Workspace.destination_statuses.
+    `name` must be a unique slug stored in MigrationRun.destination.
     `label` is the human-readable label exposed to the UI.
     Implementations must be instantiable without arguments.
 
@@ -67,12 +67,13 @@ class AbstractDestinationBackend(ABC):
                     )
 
     @abstractmethod
-    def export(self, workspace, user, local_folder_path: str) -> None:
+    def export(self, run, local_folder_path: str) -> None:
         """
-        Export the locally assembled workspace to this destination.
-        Must update workspace.destination_statuses[self.name] and call workspace.save().
-        For async destinations (e.g. Resana job), set status to PENDING.
-        For sync destinations (e.g. archive), set status to SUCCESS or FAILURE.
+        Export the locally assembled workspace of run (a MigrationRun) to this
+        destination, for run.user. Records its metadata on the run.
+        Sync destinations (e.g. archive) set the run to SUCCESS when done.
+        Async destinations (e.g. Resana job) leave it PROCESSING: their
+        poll_completion() finishes it. Raising sets it to FAILURE.
         """
 
     def describe_rejection(self, code: str) -> str:  # pylint: disable=unused-argument
@@ -97,21 +98,21 @@ class AbstractDestinationBackend(ABC):
 
     # --- Optional hooks (default: raise NotImplementedError) ---
 
-    def get_download_url(self, workspace) -> str:
+    def get_download_url(self, run) -> str:
         """Return a download URL for the exported content (e.g. presigned S3 URL)."""
         raise NotImplementedError
 
-    def get_error_details(self, workspace) -> list:
+    def get_error_details(self, run) -> list:
         """Return details of failed items for async destinations."""
         raise NotImplementedError
 
-    def retry(self, workspace) -> None:
+    def retry(self, run) -> None:
         """Retry a failed or partial export."""
         raise NotImplementedError
 
-    def poll_completion(self, workspace) -> None:
+    def poll_completion(self, run) -> None:
         """
-        Poll the destination for async job completion and update workspace status.
+        Poll the destination for async job completion and update the run status.
         Called on demand (e.g. via API endpoint).
         """
         raise NotImplementedError

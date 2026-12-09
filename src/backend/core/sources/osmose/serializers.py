@@ -15,6 +15,21 @@ class WorkspaceIntegritySerializer(serializers.Serializer):  # pylint: disable=a
 
 
 class WorkspaceSerializer(serializers.ModelSerializer):
+    """A workspace and its latest migration runs.
+
+    Prefetch prefetch_migration_runs_by_relevance() to serialize a list.
+    """
+
+    status = serializers.ChoiceField(
+        choices=Workspace.Status.choices, source="run_status", read_only=True
+    )
+    destination_statuses = serializers.DictField(
+        source="run_destination_statuses", read_only=True
+    )
+    destination_metadata = serializers.DictField(
+        source="run_destination_metadata", read_only=True
+    )
+    is_truncated = serializers.BooleanField(source="run_is_truncated", read_only=True)
     integrity = serializers.SerializerMethodField()
 
     class Meta:
