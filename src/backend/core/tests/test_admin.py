@@ -163,6 +163,36 @@ def test_workspace_status_filter_follows_the_status_shown(status, expected):
     assert shown == expected
 
 
+@pytest.mark.parametrize(
+    ("column", "expected"),
+    [
+        # Status column: FAILURE, NONE (no run), SUCCESS.
+        ("6", ["failed", "never_launched", "migrated"]),
+        # User email column of the run shown.
+        ("8", ["migrated", "failed", "never_launched"]),
+    ],
+)
+def test_workspace_changelist_sorts_on_the_run_shown(column, expected):
+    """The Status and User email columns sort on the run they show."""
+    MigrationRunFactory(
+        workspace=WorkspaceFactory(title="failed"),
+        status="FAILURE",
+        user=UserFactory(email="b@example.com"),
+    )
+    MigrationRunFactory(
+        workspace=WorkspaceFactory(title="migrated"),
+        status="SUCCESS",
+        user=UserFactory(email="a@example.com"),
+    )
+    WorkspaceFactory(title="never_launched")
+
+    response = _admin_client().get("/admin/core/workspace/", {"o": column})
+
+    assert response.status_code == 200
+    shown = [workspace.title for workspace in response.context["cl"].result_list]
+    assert shown == expected
+
+
 def _admin_client():
     client = Client()
     client.force_login(UserFactory(is_staff=True, is_superuser=True))
