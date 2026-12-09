@@ -13,6 +13,7 @@ from django.contrib.auth.base_user import AbstractBaseUser
 from django.core import mail, validators
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, models, transaction
+from django.db.models.functions import Coalesce
 from django.utils.functional import lazy
 from django.utils.translation import gettext_lazy as _
 
@@ -343,7 +344,60 @@ class Workspace(BaseModel):
         prefetched = getattr(self, RUNS_BY_RELEVANCE_ATTR, None)
         if prefetched is not None:
             return prefetched[0] if prefetched else None
-        return MigrationRun.objects.filter(workspace=self).by_relevance().first()
+        return self._runs_by_relevance().first()
+
+    def latest_migration_runs(self) -> dict:
+        """The most relevant run of each destination, keyed by destination.
+
+        Same order and prefetch as current_migration_run. Runs copied without
+        a destination are left out.
+        """
+        runs = getattr(self, RUNS_BY_RELEVANCE_ATTR, None)
+        if runs is None:
+            runs = self._runs_by_relevance().exclude(destination="")
+        latest = {}
+        for run in runs:
+            if run.destination:
+                latest.setdefault(run.destination, run)
+        return latest
+
+    def latest_migration_run(self, destination: str):
+        """The most relevant run towards destination, or None.
+
+        Reads the prefetch of current_migration_run when there is one.
+        """
+        return self.latest_migration_runs().get(destination)
+
+    def _runs_by_relevance(self):
+        return MigrationRun.objects.filter(workspace=self).by_relevance()
+
+    # The values below show the runs the way the workspace API showed the
+    # run columns of Workspace, which they replace.
+
+    @property
+    def run_destination_statuses(self) -> dict:
+        return {
+            destination: run.workspace_status
+            for destination, run in self.latest_migration_runs().items()
+        }
+
+    @property
+    def run_status(self) -> str:
+        """The status of the run the API displays, the one the workspace list
+        is sorted on (see current_migration_run)."""
+        run = self.current_migration_run()
+        return run.workspace_status if run else self.Status.NONE
+
+    @property
+    def run_destination_metadata(self) -> dict:
+        return {
+            destination: run.destination_metadata
+            for destination, run in self.latest_migration_runs().items()
+        }
+
+    @property
+    def run_is_truncated(self) -> bool:
+        return any(run.is_truncated for run in self.latest_migration_runs().values())
 
     def sync_status(self):
         self.status = self.compute_status()
@@ -586,13 +640,33 @@ class MigrationRun(BaseModel):
             status=cls.Status.PENDING,
         )
 
+    def set_status(self, status: str) -> None:
+        """Save a new status of this run, and nothing else."""
+        self.status = status
+        self.save(update_fields=["status", "updated_at"])
+
+    def reset_errors(self) -> None:
+        """Clear the file errors of an earlier attempt of this run, so its
+        mails do not report them."""
+        self.download_errors = []
+        self.upload_errors = []
+        self.save(update_fields=["download_errors", "upload_errors", "updated_at"])
+
+    @property
+    def workspace_status(self) -> str:
+        """This run's status as the workspace API names it (Workspace.Status)."""
+        if self.status in self.IN_PROGRESS_STATUSES:
+            return Workspace.Status.PENDING
+        if self.status == self.Status.CLEARED:
+            return Workspace.Status.NONE
+        return self.status
+
     def clear(self) -> None:
         """Hide this run from the workspace, whatever its outcome.
 
         A cleared run is kept as history.
         """
-        self.status = self.Status.CLEARED
-        self.save(update_fields=["status", "updated_at"])
+        self.set_status(self.Status.CLEARED)
 
     def get_failed_files_csv(self, source_label: str) -> str | None:
         """Return the CSV of the files this run could not migrate, attached
@@ -644,15 +718,50 @@ class MigrationRun(BaseModel):
         ]
 
 
-def prefetch_migration_runs_by_relevance():
+def prefetch_migration_runs_by_relevance(*related):
     """Prefetch for a Workspace queryset, read by current_migration_run.
 
     Workspace.objects.prefetch_related(prefetch_migration_runs_by_relevance())
+
+    related are the relations of the runs to load with them (select_related).
     """
     return models.Prefetch(
         "migration_runs",
-        queryset=MigrationRun.objects.by_relevance(),
+        queryset=MigrationRun.objects.by_relevance().select_related(*related),
         to_attr=RUNS_BY_RELEVANCE_ATTR,
+    )
+
+
+def outer_runs_by_relevance(destination: str | None = None):
+    """The runs of the outer Workspace of a subquery, the most relevant first
+    (see current_migration_run), towards destination if given."""
+    runs = MigrationRun.objects.filter(workspace=models.OuterRef("pk"))
+    if destination:
+        runs = runs.filter(destination=destination)
+    return runs.by_relevance()
+
+
+def current_run_status(destination: str | None = None):
+    """The status current_migration_run shows (MigrationRun.workspace_status),
+    or that of the latest run towards destination if given, NONE without one,
+    as an expression on a Workspace queryset (to sort or filter on)."""
+    # by_relevance leaves the cleared runs out: only the runs in progress
+    # are named otherwise than their own status.
+    shown_status = models.Case(
+        models.When(
+            status__in=MigrationRun.IN_PROGRESS_STATUSES,
+            then=models.Value(Workspace.Status.PENDING),
+        ),
+        default=models.F("status"),
+        output_field=models.CharField(),
+    )
+    return Coalesce(
+        models.Subquery(
+            outer_runs_by_relevance(destination)
+            .annotate(shown_status=shown_status)
+            .values("shown_status")[:1]
+        ),
+        models.Value(Workspace.Status.NONE),
     )
 
 
