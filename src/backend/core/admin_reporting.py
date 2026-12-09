@@ -15,6 +15,7 @@ from django.db.models import (
     F,
     Func,
     IntegerField,
+    JSONField,
     OuterRef,
     Q,
     Subquery,
@@ -24,12 +25,20 @@ from django.db.models import (
 )
 from django.db.models.expressions import RawSQL
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
-from django.db.models.functions import Cast, Coalesce
+from django.db.models.functions import Cast
 from django.db.models.lookups import Exact
 
 from core.api import APIException
 from core.api.views.workspaces import with_latest_integrity
-from core.models import ExtraTaskInfo, FeatureFlag, Organization, User, Workspace
+from core.models import (
+    ExtraTaskInfo,
+    FeatureFlag,
+    Organization,
+    User,
+    Workspace,
+    current_run_status,
+    outer_runs_by_relevance,
+)
 
 ORDERING_FIELDS = {
     "title",
@@ -38,6 +47,10 @@ ORDERING_FIELDS = {
     "source_files_count",
     "migrated_at",
 }
+# Ordering fields read from an annotation of another name: status sorts on
+# the status of the displayed run, not the Workspace column.
+_ORDERING_ANNOTATIONS = {"status": "admin_status"}
+
 STATUS_FILTERS = {
     "not_migrated",
     "NONE",
@@ -174,6 +187,24 @@ def _choice(params, name: str, allowed: set[str]) -> str | None:
     return value
 
 
+def _annotate_run_statuses(queryset):
+    """Add the statuses the reporting reads, from the runs of each workspace.
+
+    admin_status is that of the run the workspace API displays, drive_status
+    and archive_status that of the latest run of each destination, and
+    run_upload_errors the files the displayed run's destination refused.
+    """
+    return queryset.annotate(
+        admin_status=current_run_status(),
+        drive_status=current_run_status("drive"),
+        archive_status=current_run_status("archive"),
+        run_upload_errors=Subquery(
+            outer_runs_by_relevance().values("upload_errors")[:1],
+            output_field=JSONField(),
+        ),
+    )
+
+
 # A migration already pending, failed, or finished wins over a source lock.
 _MIGRATION_STATUSES = (
     Workspace.Status.PENDING,
@@ -184,29 +215,29 @@ _MIGRATION_STATUSES = (
 
 def _displayed_locked_q() -> Q:
     """Rows display_status reports as LOCKED: frozen and not yet in a migration."""
-    return Q(is_source_locked=True) & ~Q(status__in=_MIGRATION_STATUSES)
+    return Q(is_source_locked=True) & ~Q(admin_status__in=_MIGRATION_STATUSES)
 
 
 def _not_migrated_q() -> Q:
     """NONE or FAILURE, except rows shown as LOCKED."""
     return (
-        Q(status__in=[Workspace.Status.NONE, Workspace.Status.FAILURE])
+        Q(admin_status__in=[Workspace.Status.NONE, Workspace.Status.FAILURE])
         & ~_displayed_locked_q()
     )
 
 
 def _gap_q() -> Q:
     """SUCCESS rows the list displays as GAP (refused files or failed integrity)."""
-    return Q(status=Workspace.Status.SUCCESS) & (
-        Q(has_integrity_check_passed=False) | ~Q(upload_errors=[])
+    return Q(admin_status=Workspace.Status.SUCCESS) & (
+        Q(has_integrity_check_passed=False) | ~Q(run_upload_errors=[])
     )
 
 
 def _is_gap(workspace: Workspace) -> bool:
     """Python counterpart of `_gap_q` for a serialized row."""
-    if workspace.status != Workspace.Status.SUCCESS:
+    if workspace.admin_status != Workspace.Status.SUCCESS:
         return False
-    if workspace.upload_errors:
+    if workspace.run_upload_errors:
         return True
     return workspace.has_integrity_check_passed is False
 
@@ -234,21 +265,21 @@ def _apply_filters(queryset, params: dict):
         case "NONE":
             # A NONE row frozen on the source is displayed as LOCKED.
             queryset = queryset.filter(
-                Q(status=Workspace.Status.NONE) & ~_displayed_locked_q()
+                Q(admin_status=Workspace.Status.NONE) & ~_displayed_locked_q()
             )
         case "not_migrated":
             queryset = queryset.filter(_not_migrated_q())
         case "migrated":
-            queryset = queryset.filter(status=Workspace.Status.SUCCESS)
+            queryset = queryset.filter(admin_status=Workspace.Status.SUCCESS)
         case "GAP":
             queryset = queryset.filter(_gap_q())
         case None:
             pass
         case status:
-            queryset = queryset.filter(status=status)
+            queryset = queryset.filter(admin_status=status)
 
     if params["target"]:
-        queryset = queryset.exclude(status=Workspace.Status.NONE).filter(
+        queryset = queryset.exclude(admin_status=Workspace.Status.NONE).filter(
             admin_target=params["target"]
         )
     match params["connected"]:
@@ -330,26 +361,7 @@ def validate_list_params(params) -> dict:
 
 def annotate_admin_workspaces(queryset):
     """Add the derived columns the list filters, sorts and serializes."""
-    none = Value(Workspace.Status.NONE, output_field=TextField())
-    drive_status = Cast(
-        Coalesce(
-            KeyTextTransform("drive", "destination_statuses"),
-            none,
-            output_field=TextField(),
-        ),
-        output_field=CharField(),
-    )
-    archive_status = Cast(
-        Coalesce(
-            KeyTextTransform("archive", "destination_statuses"),
-            none,
-            output_field=TextField(),
-        ),
-        output_field=CharField(),
-    )
-    queryset = with_latest_integrity(queryset).annotate(
-        drive_status=drive_status,
-        archive_status=archive_status,
+    queryset = _annotate_run_statuses(with_latest_integrity(queryset)).annotate(
         has_run=Exists(ExtraTaskInfo.objects.filter(workspace=OuterRef("pk"))),
         latest_task_status=Subquery(
             ExtraTaskInfo.objects.filter(workspace=OuterRef("pk"))
@@ -368,8 +380,6 @@ def annotate_admin_workspaces(queryset):
         connected_count=_connected_count_sql(),
         managers_count=_managers_count(),
     )
-    # the annotate will change with the upcoming modelization changes
-    # ie drive is hardcoded
     return queryset.annotate(
         admin_target=Case(
             When(
@@ -385,13 +395,13 @@ def annotate_admin_workspaces(queryset):
             When(
                 ~Q(drive_status=Workspace.Status.NONE)
                 & ~Q(archive_status=Workspace.Status.NONE)
-                & Q(drive_status=F("status")),
+                & Q(drive_status=F("admin_status")),
                 then=Value("drive"),
             ),
             When(
                 ~Q(drive_status=Workspace.Status.NONE)
                 & ~Q(archive_status=Workspace.Status.NONE)
-                & Q(archive_status=F("status")),
+                & Q(archive_status=F("admin_status")),
                 then=Value("archive"),
             ),
             When(
@@ -412,35 +422,33 @@ def admin_workspaces(organization: Organization, params: dict):
         Workspace.objects.filter(organization=organization)
     )
     queryset = _apply_filters(queryset, params)
-    return queryset.order_by(params["ordering"], "id")
+    ordering = params["ordering"]
+    prefix = "-" if ordering.startswith("-") else ""
+    field = ordering.removeprefix("-")
+    ordering = prefix + _ORDERING_ANNOTATIONS.get(field, field)
+    return queryset.order_by(ordering, "id")
 
 
 def organization_stats(organization: Organization) -> dict:
     """Counts for the whole organization, not the current page.
 
-    One aggregate. Status counts read Workspace.status. Drive and archive
+    One aggregate. Status counts read the runs. Drive and archive
     each count a successful destination, so a workspace migrated to both is
     counted twice. Only the connected tile needs the member-link subquery.
     not_migrated excludes rows shown as LOCKED. Locked counts those rows:
     frozen on the source and not already pending, failed, or finished.
     """
     totals = (
-        Workspace.objects.filter(organization=organization)
+        _annotate_run_statuses(Workspace.objects.filter(organization=organization))
         .annotate(connected_count=_connected_count_sql())
         .aggregate(
             resana=Count("pk"),
             connected=Count("pk", filter=Q(connected_count__gt=0)),
             not_migrated=Count("pk", filter=_not_migrated_q()),
-            pending=Count("pk", filter=Q(status=Workspace.Status.PENDING)),
-            failure=Count("pk", filter=Q(status=Workspace.Status.FAILURE)),
-            drive=Count(
-                "pk",
-                filter=Q(destination_statuses__drive=Workspace.Status.SUCCESS),
-            ),
-            archive=Count(
-                "pk",
-                filter=Q(destination_statuses__archive=Workspace.Status.SUCCESS),
-            ),
+            pending=Count("pk", filter=Q(admin_status=Workspace.Status.PENDING)),
+            failure=Count("pk", filter=Q(admin_status=Workspace.Status.FAILURE)),
+            drive=Count("pk", filter=Q(drive_status=Workspace.Status.SUCCESS)),
+            archive=Count("pk", filter=Q(archive_status=Workspace.Status.SUCCESS)),
             locked=Count("pk", filter=_displayed_locked_q()),
         )
     )
@@ -476,16 +484,16 @@ def display_status(workspace: Workspace) -> str:
     """
     if _is_gap(workspace):
         return "GAP"
-    if workspace.status in _MIGRATION_STATUSES:
-        return workspace.status
+    if workspace.admin_status in _MIGRATION_STATUSES:
+        return workspace.admin_status
     if workspace.is_source_locked:
         return "LOCKED"
-    return workspace.status
+    return workspace.admin_status
 
 
 def workspace_queue(workspace: Workspace) -> str | None:
     """queued or running when the workspace is PENDING, else None."""
-    if workspace.status != Workspace.Status.PENDING:
+    if workspace.admin_status != Workspace.Status.PENDING:
         return None
     if workspace.latest_task_status == RUNNING_TASK_STATUS:
         return "running"
