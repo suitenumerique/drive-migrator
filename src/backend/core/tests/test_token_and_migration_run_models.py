@@ -355,3 +355,133 @@ def test_a_run_builds_the_failed_files_csv_of_its_own_errors():
     assert rows[1].startswith("d/a.pdf;a.pdf;Récupération depuis Resana;")
     assert rows[2] == "d/b.pdf;b.pdf;Envoi vers gone;Fichier refusé par gone;too_big"
     assert run.workspace.get_failed_files_csv("Resana") is None
+
+
+@pytest.mark.parametrize(
+    "status, workspace_status",
+    [
+        (MigrationRun.Status.PENDING, Workspace.Status.PENDING),
+        (MigrationRun.Status.PROCESSING, Workspace.Status.PENDING),
+        (MigrationRun.Status.SUCCESS, Workspace.Status.SUCCESS),
+        (MigrationRun.Status.FAILURE, Workspace.Status.FAILURE),
+        (MigrationRun.Status.CLEARED, Workspace.Status.NONE),
+    ],
+)
+def test_a_run_status_is_named_like_the_workspace_api(status, workspace_status):
+    assert MigrationRun(status=status).workspace_status == workspace_status
+
+
+def test_set_status_saves_only_the_status():
+    run = factories.MigrationRunFactory(destination_metadata={"id": "r-1"})
+    MigrationRun.objects.filter(id=run.id).update(destination_metadata={"id": "r-2"})
+
+    run.set_status(MigrationRun.Status.PROCESSING)
+
+    run.refresh_from_db()
+    assert run.status == MigrationRun.Status.PROCESSING
+    assert run.destination_metadata == {"id": "r-2"}
+
+
+def test_latest_migration_runs_keeps_the_most_relevant_run_of_each_destination():
+    """One run per destination: the one in progress, else the latest; cleared
+    runs and runs copied without a destination are left out."""
+    workspace = factories.WorkspaceFactory()
+    factories.MigrationRunFactory(
+        workspace=workspace, destination="drive", status="FAILURE"
+    )
+    drive = factories.MigrationRunFactory(
+        workspace=workspace, destination="drive", status="PROCESSING"
+    )
+    archive = factories.MigrationRunFactory(
+        workspace=workspace, destination="archive", status="SUCCESS"
+    )
+    factories.MigrationRunFactory(
+        workspace=workspace, destination="resana", status="CLEARED"
+    )
+    factories.MigrationRunFactory(workspace=workspace, destination="", status="SUCCESS")
+
+    assert workspace.latest_migration_runs() == {"drive": drive, "archive": archive}
+    assert workspace.latest_migration_run("drive") == drive
+    assert workspace.latest_migration_run("resana") is None
+    prefetched = Workspace.objects.prefetch_related(
+        prefetch_migration_runs_by_relevance()
+    ).get(id=workspace.id)
+    assert prefetched.latest_migration_runs() == {"drive": drive, "archive": archive}
+
+
+@pytest.mark.parametrize(
+    "statuses",
+    [
+        {},
+        {"drive": "CLEARED"},
+        {"drive": "SUCCESS", "archive": "PROCESSING"},
+        {"drive": "SUCCESS", "archive": "FAILURE"},
+    ],
+)
+def test_the_workspace_api_values_come_from_the_runs(statuses):
+    """destination_statuses, destination_metadata and is_truncated show the
+    runs like the Workspace columns they replace."""
+    workspace = factories.WorkspaceFactory()
+    for destination, status in statuses.items():
+        factories.MigrationRunFactory(
+            workspace=workspace,
+            destination=destination,
+            status=status,
+            destination_metadata={"key": destination},
+            is_truncated=destination == "archive",
+        )
+    shown = {
+        destination: status
+        for destination, status in statuses.items()
+        if status != "CLEARED"
+    }
+
+    assert workspace.run_destination_statuses == {
+        destination: MigrationRun(status=status).workspace_status
+        for destination, status in shown.items()
+    }
+    assert workspace.run_destination_metadata == {
+        destination: {"key": destination} for destination in shown
+    }
+    assert workspace.run_is_truncated is ("archive" in shown)
+
+
+@pytest.mark.parametrize(
+    "statuses, expected",
+    [
+        ([], Workspace.Status.NONE),
+        ([("drive", "CLEARED")], Workspace.Status.NONE),
+        ([("drive", "PROCESSING")], Workspace.Status.PENDING),
+        ([("drive", "FAILURE")], Workspace.Status.FAILURE),
+        ([("drive", "SUCCESS")], Workspace.Status.SUCCESS),
+        # Oldest first: the latest run wins, even without a destination.
+        ([("drive", "FAILURE"), ("drive", "SUCCESS")], Workspace.Status.SUCCESS),
+        ([("drive", "SUCCESS"), ("", "FAILURE")], Workspace.Status.FAILURE),
+        ([("drive", "PENDING"), ("drive", "FAILURE")], Workspace.Status.PENDING),
+    ],
+)
+def test_the_workspace_status_is_the_status_of_its_most_relevant_run(
+    statuses, expected
+):
+    """run_status shows the run current_migration_run returns, the one the
+    workspace list is sorted on."""
+    workspace = factories.WorkspaceFactory()
+    for destination, status in statuses:
+        factories.MigrationRunFactory(
+            workspace=workspace, destination=destination, status=status
+        )
+
+    assert workspace.run_status == expected
+
+
+def test_reset_errors_empties_the_file_errors_of_a_run():
+    """reset_errors() forgets the files an earlier attempt failed to migrate."""
+    run = factories.MigrationRunFactory(
+        download_errors=[{"id": "1", "name": "a", "path": "a", "error": "x"}],
+        upload_errors=[{"path": "b", "error": "y"}],
+    )
+
+    run.reset_errors()
+
+    run.refresh_from_db()
+    assert (run.download_errors, run.upload_errors) == ([], [])
