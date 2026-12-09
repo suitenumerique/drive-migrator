@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Changed
+
+- backend: migrate workspaces through their migration runs #353
+
 ### Fixed
 
 - frontend: fix alert adress link 

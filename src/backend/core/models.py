@@ -14,6 +14,7 @@ from django.core import mail, validators
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, models, transaction
 from django.db.models.functions import Coalesce
+from django.utils import timezone
 from django.utils.functional import lazy
 from django.utils.translation import gettext_lazy as _
 
@@ -644,6 +645,19 @@ class MigrationRun(BaseModel):
         """Save a new status of this run, and nothing else."""
         self.status = status
         self.save(update_fields=["status", "updated_at"])
+
+    def mark_processing(self) -> bool:
+        """Switch this run from PENDING to PROCESSING, as its export starts.
+
+        False, and nothing changed, when the run is no longer PENDING: cleared,
+        or already started, while its task waited in the queue.
+        """
+        started = MigrationRun.objects.filter(
+            id=self.id, status=self.Status.PENDING
+        ).update(status=self.Status.PROCESSING, updated_at=timezone.now())
+        if started:
+            self.status = self.Status.PROCESSING
+        return bool(started)
 
     def reset_errors(self) -> None:
         """Clear the file errors of an earlier attempt of this run, so its
