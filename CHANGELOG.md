@@ -20,6 +20,10 @@ and this project adheres to
 
 - ♻️(backend) migrate workspaces through their migration runs #370
 
+### Fixed
+
+- 🐛(backend) read the migration runs in the organization reporting #373
+
 ## [v0.18.0] - 2026-12-16
 
 ### Added
