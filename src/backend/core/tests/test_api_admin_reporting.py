@@ -18,7 +18,7 @@ from core.backends.organization_sync import (
     claim_organization_sync,
     organization_sync_lock_key,
 )
-from core.models import ExtraTaskInfo, FeatureFlag, Workspace
+from core.models import ExtraTaskInfo, FeatureFlag, MigrationRun, Workspace
 from core.processing.tasks import sync_organization_workspaces
 from core.sources.resana.resana_members_client import ResanaPortalError
 from core.sources.resana.token_manager import ResanaTokenExpired
@@ -245,14 +245,23 @@ def test_eligible_count_ignores_migrated_and_pending(client):
     org.admins.add(user)
     factories.WorkspaceFactory(organization=org, title="Todo")
     failed = factories.WorkspaceFactory(organization=org, title="Failed")
-    failed.set_destination_status("drive", Workspace.Status.FAILURE)
-    failed.save()
+    factories.MigrationRunFactory(
+        workspace=failed,
+        destination="drive",
+        status=MigrationRun.Status.FAILURE,
+    )
     done = factories.WorkspaceFactory(organization=org, title="Done")
-    done.set_destination_status("drive", Workspace.Status.SUCCESS)
-    done.save()
+    factories.MigrationRunFactory(
+        workspace=done,
+        destination="drive",
+        status=MigrationRun.Status.SUCCESS,
+    )
     pending = factories.WorkspaceFactory(organization=org, title="Pending")
-    pending.set_destination_status("drive", Workspace.Status.PENDING)
-    pending.save()
+    factories.MigrationRunFactory(
+        workspace=pending,
+        destination="drive",
+        status=MigrationRun.Status.PENDING,
+    )
 
     everything = client.get(WORKSPACES, {"organization": org.source_id}).json()
     assert everything["count"] == 4
@@ -282,11 +291,12 @@ def test_gap_from_refused_files(client):
     org = factories.OrganizationFactory()
     org.admins.add(user)
     workspace = factories.WorkspaceFactory(organization=org, title="Avec écart")
-    workspace.set_destination_status("drive", Workspace.Status.SUCCESS)
-    workspace.upload_errors = [
-        {"destination": "drive", "path": "a.txt", "error": "rejected"}
-    ]
-    workspace.save()
+    factories.MigrationRunFactory(
+        workspace=workspace,
+        destination="drive",
+        status=MigrationRun.Status.SUCCESS,
+        upload_errors=[{"destination": "drive", "path": "a.txt", "error": "rejected"}],
+    )
 
     body = client.get(
         WORKSPACES, {"organization": org.source_id, "status": "GAP"}
@@ -306,8 +316,11 @@ def test_gap_from_integrity_exposes_counts_and_origin(client, extra_task):
     org = factories.OrganizationFactory()
     org.admins.add(user)
     workspace = factories.WorkspaceFactory(organization=org, title="Contrôle")
-    workspace.set_destination_status("archive", Workspace.Status.SUCCESS)
-    workspace.save()
+    factories.MigrationRunFactory(
+        workspace=workspace,
+        destination="archive",
+        status=MigrationRun.Status.SUCCESS,
+    )
     extra_task(
         workspace,
         "gap-1",
@@ -447,12 +460,18 @@ def test_queue_follows_the_latest_task(client, extra_task):
     org = factories.OrganizationFactory()
     org.admins.add(user)
     running = factories.WorkspaceFactory(organization=org, title="Running")
-    running.set_destination_status("drive", Workspace.Status.PENDING)
-    running.save()
+    factories.MigrationRunFactory(
+        workspace=running,
+        destination="drive",
+        status=MigrationRun.Status.PENDING,
+    )
     extra_task(running, "run", status="STARTED")
     queued = factories.WorkspaceFactory(organization=org, title="Queued")
-    queued.set_destination_status("drive", Workspace.Status.PENDING)
-    queued.save()
+    factories.MigrationRunFactory(
+        workspace=queued,
+        destination="drive",
+        status=MigrationRun.Status.PENDING,
+    )
     extra_task(queued, "wait", status="PENDING")
 
     rows = {
@@ -523,8 +542,11 @@ def test_locked_none_is_not_counted_as_not_migrated(client):
     failed = factories.WorkspaceFactory(
         organization=org, title="Failed", is_source_locked=True
     )
-    failed.set_destination_status("drive", Workspace.Status.FAILURE)
-    failed.save()
+    factories.MigrationRunFactory(
+        workspace=failed,
+        destination="drive",
+        status=MigrationRun.Status.FAILURE,
+    )
 
     everything = client.get(WORKSPACES, {"organization": org.source_id}).json()
     assert everything["count"] == 3
@@ -572,13 +594,19 @@ def test_target_uses_the_destination_that_matches_the_status(client):
     org = factories.OrganizationFactory()
     org.admins.add(user)
     workspace = factories.WorkspaceFactory(organization=org, title="Deux cibles")
-    workspace.set_destination_status("drive", Workspace.Status.SUCCESS)
-    workspace.set_destination_status("archive", Workspace.Status.FAILURE)
-    workspace.save()
+    factories.MigrationRunFactory(
+        workspace=workspace,
+        destination="drive",
+        status=MigrationRun.Status.SUCCESS,
+    )
+    factories.MigrationRunFactory(
+        workspace=workspace,
+        destination="archive",
+        status=MigrationRun.Status.FAILURE,
+    )
 
     row = client.get(WORKSPACES, {"organization": org.source_id}).json()["results"][0]
 
-    assert workspace.status == Workspace.Status.FAILURE
     assert row["target"] == "archive"
     assert row["status"] == "FAILURE"
 
@@ -989,15 +1017,28 @@ def test_stats_count_the_whole_organization(client):
     organization.admins.add(user)
     factories.WorkspaceFactory(organization=organization, title="Fresh")
     failed = factories.WorkspaceFactory(organization=organization, title="Failed")
-    failed.set_destination_status("drive", Workspace.Status.FAILURE)
-    failed.save()
+    factories.MigrationRunFactory(
+        workspace=failed,
+        destination="drive",
+        status=MigrationRun.Status.FAILURE,
+    )
     both = factories.WorkspaceFactory(organization=organization, title="Both")
-    both.set_destination_status("drive", Workspace.Status.SUCCESS)
-    both.set_destination_status("archive", Workspace.Status.SUCCESS)
-    both.save()
+    factories.MigrationRunFactory(
+        workspace=both,
+        destination="drive",
+        status=MigrationRun.Status.SUCCESS,
+    )
+    factories.MigrationRunFactory(
+        workspace=both,
+        destination="archive",
+        status=MigrationRun.Status.SUCCESS,
+    )
     pending = factories.WorkspaceFactory(organization=organization, title="Running")
-    pending.set_destination_status("drive", Workspace.Status.PENDING)
-    pending.save()
+    factories.MigrationRunFactory(
+        workspace=pending,
+        destination="drive",
+        status=MigrationRun.Status.PENDING,
+    )
     factories.WorkspaceFactory(title="Elsewhere")
 
     response = client.get(STATS, {"organization": "org"})
@@ -1031,8 +1072,11 @@ def test_stats_count_locked_workspaces(client):
     done = factories.WorkspaceFactory(
         organization=organization, title="Done", is_source_locked=True
     )
-    done.set_destination_status("drive", Workspace.Status.SUCCESS)
-    done.save()
+    factories.MigrationRunFactory(
+        workspace=done,
+        destination="drive",
+        status=MigrationRun.Status.SUCCESS,
+    )
 
     body = client.get(STATS, {"organization": "org"}).json()
 
