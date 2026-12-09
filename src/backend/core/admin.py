@@ -7,7 +7,7 @@ from django import forms
 from django.contrib import admin, messages
 from django.contrib.auth import admin as auth_admin
 from django.core.exceptions import PermissionDenied
-from django.db.models import F
+from django.db.models import F, Subquery
 from django.http import (
     Http404,
     HttpResponse,
@@ -34,6 +34,7 @@ from .models import (
     MigrationRun,
     Workspace,
     current_run_status,
+    outer_runs_by_relevance,
     prefetch_migration_runs_by_relevance,
 )
 
@@ -279,12 +280,8 @@ class CurrentRunStatusFilter(admin.SimpleListFilter):
     def queryset(self, request, queryset):
         if self.value() is None:
             return queryset
-        run_statuses = {
-            Workspace.Status.PENDING: MigrationRun.IN_PROGRESS_STATUSES,
-        }.get(self.value(), [self.value()])
-        return queryset.annotate(current_run_status=current_run_status()).filter(
-            current_run_status__in=run_statuses
-        )
+        # current_run_status is annotated by WorkspaceAdmin.get_queryset.
+        return queryset.filter(current_run_status=self.value())
 
 
 @admin.register(models.Workspace)
@@ -311,7 +308,8 @@ class WorkspaceAdmin(admin.ModelAdmin):
         "source_id",
         "portal_id",
         "title",
-        "migration_runs__user__email",
+        # The user of the run shown, not those of cleared or older runs.
+        "current_run_user_email",
         "user__email",
     )
     inlines = [MigrationRunAdminInline, ExtraTaskInfoAdminInline]
@@ -321,9 +319,16 @@ class WorkspaceAdmin(admin.ModelAdmin):
             super()
             .get_queryset(request)
             .prefetch_related(prefetch_migration_runs_by_relevance("user"))
+            # To sort on the Status and User email columns, and filter on Status.
+            .annotate(
+                current_run_status=current_run_status(),
+                current_run_user_email=Subquery(
+                    outer_runs_by_relevance().values("user__email")[:1]
+                ),
+            )
         )
 
-    @admin.display(description="Status")
+    @admin.display(description="Status", ordering="current_run_status")
     def get_status(self, obj):
         return obj.run_status
 
@@ -340,7 +345,7 @@ class WorkspaceAdmin(admin.ModelAdmin):
 
     actions = ["export_as_csv"]
 
-    @admin.display(description="User email")
+    @admin.display(description="User email", ordering="current_run_user_email")
     def get_migration_user_email(self, obj):
         run = obj.current_migration_run()
         return run.user.email if run and run.user else ""
