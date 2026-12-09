@@ -11,6 +11,7 @@ and this project adheres to
 ### Added
 
 - ✨(backend) add the Token and MigrationRun models
+- ✨(backend) read the migration runs of a workspace #368
 
 ## [v0.18.0] - 2026-12-16
 
