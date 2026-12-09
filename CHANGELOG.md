@@ -11,6 +11,7 @@ and this project adheres to
 ### Fixed
 
 - frontend: fix alert adress link 
+- frontend: admin views show connected users instead of managers
 
 ### Security
 

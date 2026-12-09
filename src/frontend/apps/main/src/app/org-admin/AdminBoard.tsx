@@ -214,7 +214,7 @@ export const AdminBoard = ({
       tone: 'neutral',
     },
     {
-      label: t('Avec un animateur déjà connecté'),
+      label: t('Avec un utilisateur déjà connecté'),
       value: stats?.connected ?? 0,
       hint: t('au migrateur · {{percent}} % des espaces', {
         percent: percent(stats?.connected ?? 0),
@@ -390,8 +390,8 @@ export const AdminBoard = ({
               fullWidth
               variant="classic"
               hideLabel
-              label={t('Rechercher un espace ou un animateur')}
-              placeholder={t('Rechercher un espace ou un animateur')}
+              label={t('Rechercher un espace ou un utilisateur')}
+              placeholder={t('Rechercher un espace ou un utilisateur')}
               icon={<span className="material-icons">search</span>}
               value={searchInput}
               onChange={(event) => setSearchInput(event.target.value)}
@@ -434,7 +434,7 @@ export const AdminBoard = ({
             }
           />
           <Filter
-            label={t('Animateur déjà connecté')}
+            label={t('Utilisateur déjà connecté')}
             options={[
               { value: 'yes', label: t('Au moins un') },
               { value: 'no', label: t('Aucun') },
@@ -534,7 +534,7 @@ const COLUMNS: { field: string; label: string }[] = [
   { field: 'title', label: 'Espace' },
   { field: 'status', label: 'Statut' },
   { field: '', label: 'Cible' },
-  { field: 'connected_count', label: 'Animateurs déjà connectés' },
+  { field: 'connected_count', label: 'Utilisateurs déjà connectés' },
   { field: 'source_files_count', label: 'Fichiers' },
   { field: 'migrated_at', label: 'Migré le' },
 ];
@@ -623,7 +623,7 @@ const WorkspaceTable = ({
                     type="button"
                     className={`adm-managers-btn${row.connected_count === 0 ? ' adm-warn' : ''}`}
                     aria-label={t(
-                      'Voir les animateurs de {{title}} : {{connected}} sur {{managers}}',
+                      'Voir les utilisateurs de {{title}} : {{connected}} sur {{managers}}',
                       {
                         title: row.title,
                         connected: formatCount(row.connected_count),

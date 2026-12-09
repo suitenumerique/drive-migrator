@@ -80,7 +80,7 @@ export const ManagersModal = ({ target, onClose }: Props) => {
       size={ModalSize.MEDIUM}
       title={
         target
-          ? t('Animateurs de « {{title}} »', { title: target.title })
+          ? t('Utilisateurs de « {{title}} »', { title: target.title })
           : undefined
       }
       rightActions={
