@@ -134,6 +134,22 @@ def test_export_loads_the_run_and_marks_it_processing():
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "status", [MigrationRun.Status.CLEARED, MigrationRun.Status.PROCESSING]
+)
+def test_export_leaves_a_run_no_longer_pending(status):
+    """A run cleared, or already started, while its task waited is not migrated."""
+    run = factories.MigrationRunFactory(status=status)
+    with patch("core.processing.tasks.SourceManager") as mock_sm:
+        result = export({"migration_run": {"id": str(run.id)}})  # pylint: disable=no-value-for-parameter
+
+    assert result is False
+    mock_sm.return_value.get_backend.return_value.begin_export.assert_not_called()
+    run.refresh_from_db()
+    assert run.status == status
+
+
+@pytest.mark.django_db
 def test_export_queued_before_migration_runs_takes_the_run_in_progress():
     """A task queued before MigrationRun only names its workspace: it migrates
     the run in progress of that workspace."""
@@ -255,7 +271,7 @@ def test_export_marks_the_run_processing_before_starting(run):
     source_backend = MagicMock()
 
     def check_processing(_run):
-        run.set_status.assert_called_once_with(MigrationRun.Status.PROCESSING)
+        run.mark_processing.assert_called_once_with()
         raise RuntimeError("stop")
 
     source_backend.begin_export.side_effect = check_processing
@@ -703,6 +719,21 @@ def test_task_success_handler_cleans_up(run):
 
     mock_cleanup.assert_called_once_with(run.workspace)
     run.set_status.assert_not_called()
+
+
+def test_task_success_handler_skips_an_export_that_did_not_start(run):
+    """An export that left its run alone has nothing to report or clean."""
+    sender, extra_task = _finished_task(run)
+
+    with (
+        _patch_lookups(extra_task),
+        patch("core.processing.tasks.cleanup_workspace_dir") as mock_cleanup,
+        patch("core.processing.tasks.posthog_capture") as mock_capture,
+    ):
+        task_success_handler(sender=sender, result=False)
+
+    mock_cleanup.assert_not_called()
+    mock_capture.assert_not_called()
 
 
 def test_task_success_handler_skips_tasks_without_run(run):
