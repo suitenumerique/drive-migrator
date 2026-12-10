@@ -13,7 +13,7 @@ from core.backends.destination import (
     RejectedFile,
 )
 from core.backends.source import SourceManager
-from core.models import Workspace
+from core.models import MigrationRun
 from core.processing.folder_helper import ArchiveManager
 
 logger = get_task_logger(__name__)
@@ -31,35 +31,37 @@ class RejectedFilesArchive:
     the local folder still holds the files, so the mail can link the zip.
     """
 
-    def __init__(self, workspace: Workspace, destination: AbstractDestinationBackend):
-        self.workspace = workspace
+    def __init__(self, run: MigrationRun, destination: AbstractDestinationBackend):
+        self.run = run
         self.destination = destination
 
     @property
     def s3_key(self) -> str:
-        return f"workspace_{self.workspace.id}_rejected_{self.destination.name}.zip"
+        return f"workspace_{self.run.workspace_id}_rejected_{self.destination.name}.zip"
 
     @staticmethod
-    def clear(workspace: Workspace) -> None:
-        """Delete the zips of a previous run, so nothing links them any more.
+    def clear_previous_runs(run: MigrationRun) -> None:
+        """Delete the zips of the earlier runs of run's workspace, and the zip
+        of an earlier attempt of run, so nothing links them any more.
 
         A zip S3 failed to delete is only unlinked: the next run of its
         destination overwrites it.
         """
-        s3_keys = [
-            metadata.pop(REJECTED_FILES_S3_KEY)
-            for metadata in workspace.destination_metadata.values()
-            if REJECTED_FILES_S3_KEY in metadata
-        ]
-        if not s3_keys:
-            return
-        for s3_key in s3_keys:
+        earlier_runs = MigrationRun.objects.filter(
+            workspace_id=run.workspace_id,
+            destination_metadata__has_key=REJECTED_FILES_S3_KEY,
+        ).exclude(id=run.id)
+        # run itself is changed on the instance the export goes on saving.
+        for cleared in [*earlier_runs, run]:
+            s3_key = cleared.destination_metadata.pop(REJECTED_FILES_S3_KEY, None)
+            if s3_key is None:
+                continue
             try:
                 ArchiveManager().delete_file(s3_key)
             # Broad on purpose: S3 being unreachable must not block a new run.
             except Exception:  # pylint: disable=broad-exception-caught
                 logger.exception("Could not delete the rejected files zip %s", s3_key)
-        workspace.save(update_fields=["destination_metadata"])
+            cleared.save(update_fields=["destination_metadata", "updated_at"])
 
     def build(self, local_folder_path: str, rejected: list[RejectedFile]) -> None:
         # The members listing is the migrator's file, not one of the user's.
@@ -69,29 +71,24 @@ class RejectedFilesArchive:
             if rejected_file.path != MEMBERS_CSV_FILENAME
         ]
         self._record(rejected)
-        metadata = dict(self.workspace.get_destination_metadata(self.destination.name))
-        metadata.pop(REJECTED_FILES_S3_KEY, None)
+        self.run.destination_metadata.pop(REJECTED_FILES_S3_KEY, None)
         if rejected and self._upload_zip(local_folder_path, rejected):
-            metadata[REJECTED_FILES_S3_KEY] = self.s3_key
-        self.workspace.set_destination_metadata(self.destination.name, metadata)
-        self.workspace.save(update_fields=["upload_errors", "destination_metadata"])
-
-    def get_download_url(self) -> str | None:
-        """Short-lived URL of this destination's zip, None when it refused nothing."""
-        s3_key = self.workspace.get_destination_metadata(self.destination.name).get(
-            REJECTED_FILES_S3_KEY
+            self.run.destination_metadata[REJECTED_FILES_S3_KEY] = self.s3_key
+        self.run.save(
+            update_fields=["upload_errors", "destination_metadata", "updated_at"]
         )
+
+    @staticmethod
+    def get_download_url(run: MigrationRun | None) -> str | None:
+        """Short-lived URL of the zip of run, None when it refused nothing."""
+        s3_key = run.destination_metadata.get(REJECTED_FILES_S3_KEY) if run else None
         if not s3_key:
             return None
         return ArchiveManager().get_presigned_url(s3_key)
 
     def _record(self, rejected: list[RejectedFile]) -> None:
-        """Replace this destination's entries in Workspace.upload_errors."""
-        self.workspace.upload_errors = [
-            error
-            for error in self.workspace.upload_errors
-            if error.get("destination") != self.destination.name
-        ] + [
+        """Replace the upload errors of the run."""
+        self.run.upload_errors = [
             {
                 "destination": self.destination.name,
                 "path": rejected_file.path,
@@ -118,7 +115,7 @@ class RejectedFilesArchive:
                         logger.warning(
                             "Refused file missing locally, left out of the zip"
                         )
-                csv_content = self.workspace.get_failed_files_csv(
+                csv_content = self.run.get_failed_files_csv(
                     SourceManager().get_backend().label
                 )
                 zip_file.writestr(REJECTED_FILES_CSV_NAME, csv_content)
@@ -129,7 +126,7 @@ class RejectedFilesArchive:
             logger.exception(
                 "Could not archive the files refused by %s for workspace %s",
                 self.destination.name,
-                self.workspace.id,
+                self.run.workspace_id,
             )
             return False
         finally:

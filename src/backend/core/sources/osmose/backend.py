@@ -36,16 +36,17 @@ class OsmoseSourceBackend(AbstractSourceBackend):
             for ws in osmose_workspaces
         ]
 
-    def get_workspace_structure(self, workspace) -> SourceFolder:
+    def get_workspace_structure(self, run) -> SourceFolder:
         backend = OsmoseRealBackend()
-        osmose_folder = backend.get_workspace_documents_structure(workspace)
+        osmose_folder = backend.get_workspace_documents_structure(run.workspace)
         return self._convert_folder(osmose_folder)
 
     def download_file(self, file: SourceFile, destination_path: str) -> None:
         backend = OsmoseRealBackend()
         backend.download_file(file.download_url, destination_path)
 
-    def prepare_export(self, workspace, local_folder_path: str) -> None:
+    def prepare_export(self, run, local_folder_path: str) -> None:
+        workspace = run.workspace
         backend = OsmoseRealBackend()
         workspace.members = backend.get_members(workspace)
         workspace.save()

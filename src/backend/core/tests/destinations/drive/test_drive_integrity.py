@@ -9,7 +9,7 @@ import pytest
 
 from core.backends.destination import RejectedFile
 from core.destinations.drive.backend import DriveDestinationBackend
-from core.models import Workspace
+from core.models import MigrationRun, Workspace
 
 
 @pytest.fixture(autouse=True)
@@ -56,10 +56,16 @@ def _make_workspace(workspace_id="ws-1", members=None):
     workspace = MagicMock(spec=Workspace)
     workspace.id = workspace_id
     workspace.title = "My Workspace"
-    workspace.destination_statuses = {}
-    workspace.migration_user = None
     workspace.members = members or []
     return workspace
+
+
+def _run_of(workspace):
+    """A Drive run of workspace."""
+    run = MagicMock(spec=MigrationRun)
+    run.workspace = workspace
+    run.destination_metadata = {}
+    return run
 
 
 def _write(path, size):
@@ -85,7 +91,7 @@ def _drive_folder(item_id, title):
 def _export_then_check(tmp_path, workspace=None, wait_for_analysis=True):
     destination = DriveDestinationBackend()
     workspace = workspace or _make_workspace()
-    destination.export(workspace, MagicMock(), str(tmp_path))
+    destination.export(_run_of(workspace), str(tmp_path))
     return destination.check_integrity(workspace, str(tmp_path), wait_for_analysis)
 
 
@@ -229,7 +235,7 @@ def test_file_rejected_by_drive_carries_the_drive_error(tmp_path, mock_backend):
     _write(tmp_path / "page.txt", 3)
     destination = DriveDestinationBackend()
     workspace = _make_workspace()
-    destination.export(workspace, MagicMock(), str(tmp_path))
+    destination.export(_run_of(workspace), str(tmp_path))
     destination._upload_log.rejected.append(  # pylint: disable=protected-access
         RejectedFile("page.txt", "file_type_not_allowed", "id-page.txt")
     )
@@ -380,7 +386,7 @@ def test_file_whose_creation_failed_is_tracked_with_its_client_id(
     workspace = _make_workspace()
 
     with pytest.raises(RuntimeError):
-        destination.export(workspace, MagicMock(), str(tmp_path))
+        destination.export(_run_of(workspace), str(tmp_path))
     result = destination.check_integrity(workspace, str(tmp_path), False)
 
     client_id = mock_backend.create_file_item.call_args.kwargs["item_id"]
@@ -413,7 +419,7 @@ def test_listing_failure_keeps_the_drive_error_of_rejected_files(
     mock_backend.list_children.side_effect = RuntimeError("token expired")
     destination = DriveDestinationBackend()
     workspace = _make_workspace()
-    destination.export(workspace, MagicMock(), str(tmp_path))
+    destination.export(_run_of(workspace), str(tmp_path))
     destination._upload_log.rejected.append(  # pylint: disable=protected-access
         RejectedFile("page.txt", "file_type_not_allowed", "id-page.txt")
     )
@@ -437,7 +443,7 @@ def test_nothing_to_check_when_drive_export_did_not_run_for_workspace(
     workspace must not leak into this workspace's report."""
     _write(tmp_path / "report.pdf", 3)
     destination = DriveDestinationBackend()
-    destination.export(_make_workspace("ws-1"), MagicMock(), str(tmp_path))
+    destination.export(_run_of(_make_workspace("ws-1")), str(tmp_path))
 
     result = destination.check_integrity(_make_workspace("ws-2"), str(tmp_path), True)
 
@@ -452,7 +458,7 @@ def test_nothing_to_check_when_root_folder_creation_failed(tmp_path, mock_backen
     workspace = _make_workspace()
 
     with pytest.raises(RuntimeError):
-        destination.export(workspace, MagicMock(), str(tmp_path))
+        destination.export(_run_of(workspace), str(tmp_path))
     result = destination.check_integrity(workspace, str(tmp_path), False)
 
     assert result == {"files": {}, "extra": []}

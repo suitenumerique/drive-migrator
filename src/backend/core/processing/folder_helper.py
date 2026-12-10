@@ -86,8 +86,9 @@ class ArchiveManager:
 
         return s3
 
-    def get_download_url(self, workspace: Workspace):
-        s3_key = workspace.get_destination_metadata("archive").get("s3_key")
+    def get_download_url(self, run):
+        """Short-lived URL of the archive of run, an archive MigrationRun."""
+        s3_key = run.destination_metadata.get("s3_key") if run else None
         if not s3_key:
             raise ValueError("Workspace does not have an archive path")
 
@@ -124,17 +125,14 @@ class ArchiveManager:
 
         return replaced.geturl()
 
-    def upload_archive(self, workspace: Workspace):
+    def upload_archive(self, workspace: Workspace) -> str:
+        """Upload the zip of workspace and return its S3 key."""
         folder_creator = FolderCreator()
         path = folder_creator.get_workspace_path(workspace) + "." + self.archive_format
 
         destination = os.path.basename(path)
         self.upload_file(path, destination)
-
-        workspace.set_destination_metadata("archive", {"s3_key": destination})
-        workspace.save()
-
-        return self.get_download_url(workspace)
+        return destination
 
     def upload_file(self, path: str, s3_key: str) -> None:
         s3 = self.get_s3_resource()

@@ -133,9 +133,9 @@ class AbstractSourceBackend(ABC):
         """
 
     @abstractmethod
-    def get_workspace_structure(self, workspace) -> SourceFolder:
+    def get_workspace_structure(self, run) -> SourceFolder:
         """
-        Return the full folder/file tree for a workspace.
+        Return the full folder/file tree of the workspace of run, a MigrationRun.
         The root SourceFolder is virtual — its children are the top-level folders.
         """
 
@@ -146,12 +146,12 @@ class AbstractSourceBackend(ABC):
         Must handle retries and transient errors internally.
         """
 
-    def prepare_export(self, workspace, local_folder_path: str) -> None:  # noqa: B027
+    def prepare_export(self, run, local_folder_path: str) -> None:  # noqa: B027
         """
         Optional hook called after the local folder is assembled and before
         destinations are invoked.
 
-        Implementations should populate workspace.members with the list of workspace
+        Implementations should populate run.workspace.members with the list of workspace
         members fetched from the source platform, then call workspace.save().
         Each entry must be a dict with keys: name, firstName, email.
 
@@ -162,7 +162,7 @@ class AbstractSourceBackend(ABC):
         Default implementation is a no-op.
         """
 
-    def begin_export(self, workspace) -> None:  # noqa: B027
+    def begin_export(self, run) -> None:  # noqa: B027
         """
         Optional hook called before get_workspace_structure(), i.e. before any
         file is read or downloaded from the source.
@@ -174,7 +174,7 @@ class AbstractSourceBackend(ABC):
         Default implementation is a no-op.
         """
 
-    def finalize_export(self, workspace) -> None:  # noqa: B027
+    def finalize_export(self, run) -> None:  # noqa: B027
         """
         Optional hook always called after begin_export(), in a `finally` block,
         even if get_workspace_structure(), the download, or a destination raises.

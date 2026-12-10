@@ -1,5 +1,5 @@
 """A run that failed on an expired token, before any Drive folder was created,
-is reset so that the user can relaunch it once logged in again."""
+is cleared so that the user can relaunch it once logged in again."""
 
 # pylint: disable=redefined-outer-name  # pytest fixtures intentionally shadow outer names
 
@@ -13,7 +13,7 @@ from core.backends.destination import DestinationRegistry
 from core.backends.source import SourceManager
 from core.destinations.drive.backend import DriveDestinationBackend
 from core.destinations.drive.drive_backend import DriveTokenExpired
-from core.models import Workspace
+from core.models import MigrationRun, Workspace
 from core.processing import tasks
 from core.processing.tasks import (
     FailureReason,
@@ -36,25 +36,28 @@ def posthog_capture(monkeypatch):
 
 @pytest.fixture()
 def extra_task():
-    """A run of a workspace to Drive, still pending, with file errors."""
+    """A run of a workspace to Drive, still in progress, with file errors."""
     starter = factories.UserFactory(email="starter@example.com")
-    workspace = factories.WorkspaceFactory(
-        migration_user=starter,
-        destination_statuses={"drive": Workspace.Status.PENDING},
-        status=Workspace.Status.PENDING,
+    workspace = factories.WorkspaceFactory()
+    starter.workspaces.add(workspace)
+    run = factories.MigrationRunFactory(
+        workspace=workspace,
+        user=starter,
+        status=MigrationRun.Status.PROCESSING,
         download_errors=[{"id": "1", "name": "a", "path": "a.txt", "error": "x"}],
         upload_errors=[{"destination": "drive", "path": "b.txt", "error": "y"}],
     )
-    starter.workspaces.add(workspace)
-    return factories.ExtraTaskInfoFactory(workspace=workspace, user=starter)
+    return factories.ExtraTaskInfoFactory(
+        workspace=workspace, user=starter, migration_run=run
+    )
 
 
 def _fail(extra_task, exception):
     sender = MagicMock()
     sender.request.id = extra_task.task_result.task_id
     task_failure_handler(sender=sender, exception=exception)
-    extra_task.workspace.refresh_from_db()
-    return extra_task.workspace
+    extra_task.migration_run.refresh_from_db()
+    return extra_task.migration_run
 
 
 @pytest.mark.parametrize(
@@ -68,28 +71,27 @@ def _fail(extra_task, exception):
 )
 def test_retryable_failure_reason_without_drive_folder(exception, reason):
     """Only an expired Resana or Drive token is a failure the user can fix."""
-    assert get_retryable_failure_reason(exception, Workspace()) == reason
+    assert get_retryable_failure_reason(exception, MigrationRun()) == reason
 
 
 @pytest.mark.parametrize("exception", [ResanaTokenExpired(), DriveTokenExpired()])
 def test_retryable_failure_reason_is_none_once_a_drive_folder_exists(exception):
     """Relaunching after a Drive folder was created would duplicate it."""
-    workspace = Workspace(destination_metadata={"drive": {"workspace_id": "root"}})
+    run = MigrationRun(destination_metadata={"workspace_id": "root"})
 
-    assert get_retryable_failure_reason(exception, workspace) is None
+    assert get_retryable_failure_reason(exception, run) is None
 
 
 @pytest.mark.parametrize("exception", [ResanaTokenExpired(), DriveTokenExpired()])
-def test_token_error_resets_the_workspace(extra_task, exception):
-    """The workspace is back to never migrated: no status nor errors. The
-    starter is kept for support."""
-    workspace = _fail(extra_task, exception)
+def test_token_error_clears_the_run(extra_task, exception):
+    """The workspace is back to never migrated. The run, its starter and its
+    errors are kept as history for support."""
+    run = _fail(extra_task, exception)
 
-    assert workspace.status == Workspace.Status.NONE
-    assert workspace.destination_statuses == {"drive": Workspace.Status.NONE}
-    assert workspace.migration_user == extra_task.user
-    assert workspace.download_errors == []
-    assert workspace.upload_errors == []
+    assert run.status == MigrationRun.Status.CLEARED
+    assert run.user == extra_task.user
+    assert len(run.download_errors) == 1
+    assert run.workspace.current_migration_run() is None
 
 
 @pytest.mark.parametrize(
@@ -114,19 +116,20 @@ def test_token_error_asks_to_log_in_again_to_the_service(
     assert sent.attachments == []
 
 
-def test_token_error_reset_keeps_what_a_sync_changed_meanwhile(extra_task, monkeypatch):
-    """The reset saves only its fields: a title renamed by a sync while the
-    local folder was being cleaned up stays."""
+def test_token_error_clear_keeps_what_a_sync_changed_meanwhile(extra_task, monkeypatch):
+    """The clear saves only the run's status: a title renamed by a sync while
+    the local folder was being cleaned up stays."""
 
     def sync_during_cleanup(workspace):
         Workspace.objects.filter(pk=workspace.pk).update(title="Renamed by sync")
 
     monkeypatch.setattr(tasks, "cleanup_workspace_dir", sync_during_cleanup)
 
-    workspace = _fail(extra_task, ResanaTokenExpired())
+    run = _fail(extra_task, ResanaTokenExpired())
 
-    assert workspace.title == "Renamed by sync"
-    assert workspace.status == Workspace.Status.NONE
+    run.workspace.refresh_from_db()
+    assert run.workspace.title == "Renamed by sync"
+    assert run.status == MigrationRun.Status.CLEARED
 
 
 def test_token_error_lets_the_user_relaunch_the_migration(extra_task, monkeypatch):
@@ -136,46 +139,48 @@ def test_token_error_lets_the_user_relaunch_the_migration(extra_task, monkeypatc
     monkeypatch.setattr(
         "core.api.views.workspaces_process.posthog_capture", MagicMock()
     )
-    workspace = _fail(extra_task, ResanaTokenExpired())
+    workspace = _fail(extra_task, ResanaTokenExpired()).workspace
 
-    WorkspacesProcessAPIView().create_export(extra_task.user, workspace, ["drive"])
+    WorkspacesProcessAPIView().create_export(extra_task.user, workspace, "drive")
 
-    push.assert_called_once_with(workspace, extra_task.user)
-    assert workspace.get_destination_status("drive") == Workspace.Status.PENDING
+    relaunched = workspace.current_migration_run()
+    push.assert_called_once_with(relaunched)
+    assert relaunched.status == MigrationRun.Status.PENDING
 
 
 def test_token_error_after_the_drive_folder_was_created_fails_the_run(
     extra_task, mailoutbox
 ):
     """Once on Drive, the run fails as any other and sends the fail mail."""
-    workspace = extra_task.workspace
-    workspace.destination_metadata = {"drive": {"workspace_id": "root"}}
-    workspace.save()
+    run = extra_task.migration_run
+    run.destination_metadata = {"workspace_id": "root"}
+    run.save()
 
-    workspace = _fail(extra_task, DriveTokenExpired())
+    run = _fail(extra_task, DriveTokenExpired())
 
-    assert workspace.status == Workspace.Status.FAILURE
-    assert workspace.migration_user == extra_task.user
+    assert run.status == MigrationRun.Status.FAILURE
     assert len(mailoutbox) == 1
     assert "échoué" in mailoutbox[0].subject
 
 
 def test_other_failure_keeps_the_run_failed(extra_task):
-    workspace = _fail(extra_task, RuntimeError("boom"))
+    run = _fail(extra_task, RuntimeError("boom"))
 
-    assert workspace.status == Workspace.Status.FAILURE
-    assert len(workspace.download_errors) == 1
+    assert run.status == MigrationRun.Status.FAILURE
+    assert len(run.download_errors) == 1
 
 
 def test_token_error_is_logged(extra_task, console_logs):
-    """Failure and reset are logged with their reason."""
+    """Failure and clear are logged with their reason."""
     _fail(extra_task, ResanaTokenExpired())
 
     events = {log["event"]: log for log in console_logs}
     assert events["migration_failed"]["failure_reason"] == "resana_token_error"
     assert events["migration_failed"]["exception_type"] == "ResanaTokenExpired"
     assert events["migration_failed"]["has_drive_folder"] is False
-    assert events["workspace_reset_for_retry"]["destinations"] == ["drive"]
+    assert events["migration_run_cleared_for_retry"]["failure_reason"] == (
+        "resana_token_error"
+    )
 
 
 def test_token_error_is_captured_with_its_reason(extra_task, posthog_capture):
@@ -183,9 +188,8 @@ def test_token_error_is_captured_with_its_reason(extra_task, posthog_capture):
 
     properties = posthog_capture.call_args.args[2]
     assert properties["failure_reason"] == "drive_token_error"
-    # Read before the reset, which clears the file errors.
     assert properties["download_errors_count"] == 1
-    # Counted after the reset: the workspace is back to not migrated.
+    # Counted after the clear: the workspace is back to not migrated.
     assert properties["$set"]["workspaces_not_migrated"] == 1
 
 
@@ -202,12 +206,18 @@ def test_root_folder_id_is_saved_before_the_upload(monkeypatch, tmp_path, settin
     workspace = MagicMock(spec=Workspace)
     workspace.title = "My Workspace"
     workspace.members = []
+    run = MagicMock(spec=MigrationRun)
+    run.workspace = workspace
+    run.destination_metadata = {}
     monkeypatch.setattr(
         "core.destinations.drive.backend.RejectedFilesArchive", MagicMock()
     )
     (tmp_path / "a.txt").write_text("a")
 
     with pytest.raises(RuntimeError):
-        DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+        DriveDestinationBackend().export(run, str(tmp_path))
 
-    workspace.save.assert_called_once_with(update_fields=["destination_metadata"])
+    assert run.destination_metadata == {"workspace_id": "root-uuid"}
+    run.save.assert_called_once_with(
+        update_fields=["destination_metadata", "updated_at"]
+    )

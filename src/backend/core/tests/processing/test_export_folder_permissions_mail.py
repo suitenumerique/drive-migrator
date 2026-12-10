@@ -5,7 +5,8 @@ from unittest.mock import patch
 import pytest
 
 from core.backends.source import SourceFolder
-from core.factories import UserFactory, WorkspaceFactory
+from core.factories import MigrationRunFactory, UserFactory, WorkspaceFactory
+from core.models import MigrationRun
 from core.processing.tasks import export
 
 pytestmark = pytest.mark.django_db
@@ -19,13 +20,12 @@ def export_settings(settings, tmp_path):
 
 
 def _run_export(workspace, user, *, begin_error=None):
-    data = {"workspace": {"id": str(workspace.id)}, "user": {"id": str(user.id)}}
+    run = MigrationRunFactory(workspace=workspace, user=user)
+    data = {"migration_run": {"id": str(run.id)}}
     with (
-        patch("core.models.Workspace.objects.get", return_value=workspace),
-        patch("core.models.User.objects.get", return_value=user),
         patch("core.processing.tasks.SourceManager") as mock_sm,
         patch("core.processing.tasks.FolderCreator") as mock_fc,
-        patch("core.processing.tasks.DestinationRegistry") as mock_dr,
+        patch("core.processing.tasks.DestinationRegistry"),
         patch("core.processing.tasks.MailsManager") as mock_mails,
     ):
         source_backend = mock_sm.return_value.get_backend.return_value
@@ -34,7 +34,6 @@ def _run_export(workspace, user, *, begin_error=None):
             source_backend.begin_export.side_effect = begin_error
         mock_fc.return_value.create_folder.return_value = "/tmp/ws-1"
         mock_fc.return_value.failed_files = []
-        mock_dr.get_all.return_value = []
         if begin_error is None:
             export(data)  # pylint: disable=no-value-for-parameter
         else:
@@ -54,7 +53,7 @@ def test_export_emails_removed_folders_to_the_starter():
 
     mock_mails.return_value.send_migration_mail.assert_called_once_with(
         user,
-        workspace,
+        MigrationRun.objects.get(workspace=workspace),
         "folder_permissions_removed",
         {
             "title": (
@@ -80,7 +79,7 @@ def test_export_emails_when_only_folders_were_granted():
 
     mock_mails.return_value.send_migration_mail.assert_called_once_with(
         user,
-        workspace,
+        MigrationRun.objects.get(workspace=workspace),
         "folder_permissions_removed",
         {
             "title": (
@@ -140,7 +139,7 @@ def test_export_emails_duplicate_files_without_a_permission_change():
 
     mock_mails.return_value.send_migration_mail.assert_called_once_with(
         user,
-        workspace,
+        MigrationRun.objects.get(workspace=workspace),
         "folder_permissions_removed",
         {
             "title": (
@@ -173,7 +172,7 @@ def test_export_emails_duplicate_files_after_the_access_mail():
 
     mock_mails.return_value.send_migration_mail.assert_called_once_with(
         user,
-        workspace,
+        MigrationRun.objects.get(workspace=workspace),
         "folder_permissions_removed",
         {
             "title": (

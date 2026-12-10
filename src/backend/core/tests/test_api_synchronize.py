@@ -8,7 +8,7 @@ import requests
 from rest_framework.test import APIClient
 
 from core import factories
-from core.models import FeatureFlag, Workspace
+from core.models import FeatureFlag
 from core.retrying_session import RetryingSession
 
 pytestmark = pytest.mark.django_db
@@ -42,7 +42,7 @@ def test_synchronize_captures_workspaces_counts():
     user = factories.UserFactory()
     user.workspaces.add(
         factories.WorkspaceFactory(),
-        factories.WorkspaceFactory(status=Workspace.Status.SUCCESS),
+        factories.MigrationRunFactory(status="SUCCESS").workspace,
     )
     client = APIClient()
     client.force_login(user)

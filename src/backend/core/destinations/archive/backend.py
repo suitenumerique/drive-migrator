@@ -11,7 +11,7 @@ from core.backends.destination import (
     AbstractDestinationBackend,
 )
 from core.mails_manager import MailsManager
-from core.models import Workspace
+from core.models import MigrationRun
 from core.processing.folder_helper import ArchiveManager
 
 
@@ -27,7 +27,8 @@ class ArchiveDestinationBackend(AbstractDestinationBackend):
     name = "archive"
     label = "Archive ZIP"
 
-    def export(self, workspace, user, local_folder_path: str) -> None:
+    def export(self, run, local_folder_path: str) -> None:
+        workspace = run.workspace
         csv_path = None
         if workspace.members:
             csv_path = os.path.join(local_folder_path, MEMBERS_CSV_FILENAME)
@@ -40,18 +41,18 @@ class ArchiveDestinationBackend(AbstractDestinationBackend):
         manager.zip_workspace_folder(workspace)
         if csv_path:
             os.remove(csv_path)
-        manager.upload_archive(workspace)
+        run.destination_metadata["s3_key"] = manager.upload_archive(workspace)
+        run.save(update_fields=["destination_metadata", "updated_at"])
         title = _(f"Votre archive de l'espace {workspace.title} est prête !")
         download_url = f"{settings.LOGIN_REDIRECT_URL}/download-archive/?workspaceId={workspace.id}"
         MailsManager().send_migration_mail(
-            user,
-            workspace,
+            run.user,
+            run,
             "archive_download",
             {"title": title, "download_url": download_url},
         )
-        workspace.set_destination_status("archive", Workspace.Status.SUCCESS)
-        workspace.save()
+        run.set_status(MigrationRun.Status.SUCCESS)
 
-    def get_download_url(self, workspace) -> str:
+    def get_download_url(self, run) -> str:
         manager = ArchiveManager()
-        return manager.get_download_url(workspace)
+        return manager.get_download_url(run)

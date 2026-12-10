@@ -66,7 +66,9 @@ class WorkspacesViewset(viewsets.ReadOnlyModelViewSet):  # pylint: disable=too-m
     def download_archive(self, request, *args, **kwargs):
         helper = ArchiveManager()
         workspace = self.get_object()
-        return Response({"url": helper.get_download_url(workspace)})
+        return Response(
+            {"url": helper.get_download_url(workspace.latest_migration_run("archive"))}
+        )
 
     @extend_schema(
         parameters=[
@@ -87,7 +89,9 @@ class WorkspacesViewset(viewsets.ReadOnlyModelViewSet):  # pylint: disable=too-m
             )
         except ValueError as error:
             raise ValidationError({"destination": str(error)}) from error
-        url = RejectedFilesArchive(workspace, destination).get_download_url()
+        url = RejectedFilesArchive.get_download_url(
+            workspace.latest_migration_run(destination.name)
+        )
         if url is None:
             raise NotFound("This destination refused no file in the last migration.")
         return Response({"url": url})

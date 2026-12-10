@@ -90,9 +90,9 @@ def test_download_rejected_files_anonymous():
 def test_download_rejected_files_other_user_workspace_not_found():
     """A workspace not owned by the requesting user must not be accessible."""
     user = factories.UserFactory()
-    other_workspace = factories.WorkspaceFactory(
-        destination_metadata={"drive": {"rejected_files_s3_key": "ws.zip"}}
-    )
+    other_workspace = factories.MigrationRunFactory(
+        destination_metadata={"rejected_files_s3_key": "ws.zip"}
+    ).workspace
     client = APIClient()
     client.force_login(user)
 
@@ -115,7 +115,7 @@ def test_download_rejected_files_requires_a_known_destination(query):
 
 def test_download_rejected_files_not_found_without_zip():
     """No URL when the destination refused nothing in the last run."""
-    workspace = factories.WorkspaceFactory(destination_metadata={"drive": {}})
+    workspace = factories.MigrationRunFactory(status="SUCCESS").workspace
 
     response = _owner_client(workspace).get(_rejected_files_url(workspace))
 
@@ -124,8 +124,11 @@ def test_download_rejected_files_not_found_without_zip():
 
 def test_download_rejected_files_authenticated_owner():
     """The owner gets a presigned URL of the destination's zip."""
-    workspace = factories.WorkspaceFactory(
-        destination_metadata={"drive": {"rejected_files_s3_key": "ws.zip"}}
+    workspace = factories.WorkspaceFactory()
+    factories.MigrationRunFactory(
+        workspace=workspace,
+        status="SUCCESS",
+        destination_metadata={"rejected_files_s3_key": "ws.zip"},
     )
 
     with patch(
@@ -251,3 +254,36 @@ def test_list_workspaces_is_ordered_by_status_then_title():
         "Alpha",
         "beta",
     ]
+
+
+@pytest.mark.parametrize("action", ["resana_error_details", "resana_retry"])
+def test_resana_actions_need_a_resana_run(action):
+    """Without a Resana run, there is no job to look at."""
+    workspace = factories.MigrationRunFactory(destination="drive").workspace
+
+    response = _owner_client(workspace).get(
+        f"/api/v1.0/workspaces/{workspace.id}/{action}/"
+    )
+
+    assert response.status_code == 404
+
+
+def test_download_archive_reads_the_archive_run(monkeypatch):
+    """The archive URL is signed for the key of the latest archive run."""
+    run = factories.MigrationRunFactory(
+        destination="archive",
+        status="SUCCESS",
+        destination_metadata={"s3_key": "workspace.zip"},
+    )
+    signed = []
+    monkeypatch.setattr(
+        "core.processing.folder_helper.ArchiveManager.get_presigned_url",
+        lambda _self, s3_key: signed.append(s3_key) or "http://s3/workspace.zip",
+    )
+
+    response = _owner_client(run.workspace).get(
+        f"/api/v1.0/workspaces/{run.workspace_id}/download_archive/"
+    )
+
+    assert response.json() == {"url": "http://s3/workspace.zip"}
+    assert signed == ["workspace.zip"]

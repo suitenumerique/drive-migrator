@@ -14,6 +14,10 @@ and this project adheres to
 - ✨(backend) read the migration runs of a workspace #368
 - ✨(backend) show the migration runs in the admin #369
 
+### Changed
+
+- ♻️(backend) migrate workspaces through their migration runs #370
+
 ## [v0.18.0] - 2026-12-16
 
 ### Added

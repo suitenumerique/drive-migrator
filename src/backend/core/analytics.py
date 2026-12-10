@@ -8,15 +8,18 @@ from django.conf import settings
 import magic
 import posthog
 
-from core.models import Workspace
+from core.models import MigrationRun
 
 
 def workspaces_counts(user) -> dict:
     """Counts used as PostHog person properties, refreshed on sync and migration end."""
     return {
         "workspaces_found": user.workspaces.count(),
-        "workspaces_not_migrated": user.workspaces.filter(
-            status=Workspace.Status.NONE
+        # Workspaces the API shows without a run.
+        "workspaces_not_migrated": user.workspaces.exclude(
+            migration_runs__in=MigrationRun.objects.exclude(
+                status=MigrationRun.Status.CLEARED
+            )
         ).count(),
     }
 
@@ -50,14 +53,15 @@ def local_files_stats(path) -> dict:
     }
 
 
-def posthog_capture(event_name, user, properties=None, workspace=None):
+def posthog_capture(event_name, user, properties=None, run=None):
     """Capture an event with PostHog. No-op when POSTHOG_KEY is not set."""
     if not settings.POSTHOG_KEY:
         return
     properties = dict(properties) if properties is not None else {}
-    if workspace is not None:
-        properties["workspace_id"] = str(workspace.id)
-        properties["destinations"] = sorted(workspace.destination_statuses)
+    if run is not None:
+        properties["workspace_id"] = str(run.workspace_id)
+        # Runs copied from before MigrationRun may have no destination.
+        properties["destinations"] = [run.destination] if run.destination else []
     posthog.capture(
         event_name,
         distinct_id=getattr(user, "email", None),

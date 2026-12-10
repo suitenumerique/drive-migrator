@@ -1,5 +1,6 @@
 """Tests for OsmoseSourceBackend."""
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from core.backends.source import (
@@ -69,7 +70,7 @@ def test_get_workspace_structure_returns_source_folder(settings):
 
         workspace = MagicMock()
         backend = OsmoseSourceBackend()
-        result = backend.get_workspace_structure(workspace)
+        result = backend.get_workspace_structure(SimpleNamespace(workspace=workspace))
 
     mock_real.get_workspace_documents_structure.assert_called_once_with(workspace)
     assert isinstance(result, SourceFolder)
@@ -114,7 +115,7 @@ def test_prepare_export_populates_workspace_members():
         mock_real = mock_real_cls.return_value
         mock_real.get_members.return_value = members
         backend = OsmoseSourceBackend()
-        backend.prepare_export(workspace, "/tmp/workspace")
+        backend.prepare_export(SimpleNamespace(workspace=workspace), "/tmp/workspace")
 
     mock_real.get_members.assert_called_once_with(workspace)
     assert workspace.members == members

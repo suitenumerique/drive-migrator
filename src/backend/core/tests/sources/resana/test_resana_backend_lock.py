@@ -13,7 +13,7 @@ import pytest
 import requests
 
 from core.factories import OrganizationFactory, WorkspaceFactory
-from core.models import Workspace
+from core.models import MigrationRun, Workspace
 from core.sources.resana.backend import ResanaSourceBackend
 from core.sources.resana.resana_lock_client import ResanaLockError
 from core.sources.resana.token_manager import ResanaTokenExpired
@@ -21,10 +21,17 @@ from core.sources.resana.token_manager import ResanaTokenExpired
 pytestmark = pytest.mark.django_db
 
 
-def _make_workspace(user=None):
+def _run_of(workspace, user=None):
+    """A run of workspace, started by user."""
+    run = MagicMock(spec=MigrationRun)
+    run.workspace = workspace
+    run.user = user or MagicMock()
+    return run
+
+
+def _make_workspace():
     ws = MagicMock()
     ws.source_id = "ws-uuid"
-    ws.migration_user = user or MagicMock()
     ws.source_lock_state = {}
     return ws
 
@@ -115,7 +122,7 @@ def test_begin_export_does_nothing_when_slug_not_found(monkeypatch, settings):
     _mock_tm, _members, mock_lock, _logger = _stub_resana_clients(
         monkeypatch, slug=None, configure_lock=False
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     mock_lock.return_value.lock_workspace.assert_not_called()
     workspace.save.assert_not_called()
@@ -129,7 +136,7 @@ def test_begin_export_logs_warning_when_slug_not_found(monkeypatch, settings):
     _mock_tm, _members, _lock, mock_logger = _stub_resana_clients(
         monkeypatch, slug=None, stub_logger=True
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     mock_logger.warning.assert_called_once()
     assert "ws-uuid" in mock_logger.warning.call_args[0]
@@ -156,7 +163,7 @@ def test_begin_export_locks_workspace_when_not_already_locked(monkeypatch, setti
         is_locked=False,
     )
     manager.list_folders.return_value = _root_folders(["f1", "f2"])
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     assert calls == [("lock", "2137419"), ("grant", "f1"), ("grant", "f2")]
     manager.release_folder_access.assert_not_called()
@@ -171,7 +178,7 @@ def test_begin_export_does_not_lock_workspace_already_locked(monkeypatch, settin
     _mock_tm, _members, mock_lock, _logger = _stub_resana_clients(
         monkeypatch, is_locked=True
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     mock_lock.return_value.lock_workspace.assert_not_called()
 
@@ -187,7 +194,7 @@ def test_begin_export_records_workspace_locked_by_us_true_when_we_locked_it(
     _mock_tm, _members, _lock, _logger = _stub_resana_clients(
         monkeypatch, is_locked=False
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     assert workspace.source_lock_state["workspace_locked_by_us"] is True
 
@@ -204,7 +211,7 @@ def test_begin_export_records_workspace_locked_by_us_false_when_already_locked(
     _mock_tm, _members, _lock, _logger = _stub_resana_clients(
         monkeypatch, is_locked=True
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     assert workspace.source_lock_state["workspace_locked_by_us"] is False
 
@@ -235,7 +242,7 @@ def test_finalize_export_leaves_folder_grants_in_place_after_unlocking(
     mock_lock.return_value.unlock_workspace.side_effect = lambda _slug: order.append(
         "unlock"
     )
-    ResanaSourceBackend().finalize_export(workspace)
+    ResanaSourceBackend().finalize_export(_run_of(workspace))
 
     assert order == ["unlock"]
     mock_lock.return_value.release_folder_access.assert_not_called()
@@ -259,7 +266,7 @@ def test_begin_export_grants_access_to_our_own_php_user_id(monkeypatch, settings
     _patch_lock_client(
         mock_lock, top_level_folder_ids=["f1"], folder_access_owners=None
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     mock_lock.return_value.grant_folder_access.assert_called_once_with(
         "2137419", "f1", "2040942"
@@ -275,7 +282,7 @@ def test_begin_export_skips_folder_already_granted_to_us(monkeypatch, settings):
     _mock_tm, _members, mock_lock, _logger = _stub_resana_clients(
         monkeypatch, top_level_folder_ids=["f1"], folder_access_owners=["2040942"]
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     mock_lock.return_value.grant_folder_access.assert_not_called()
 
@@ -298,7 +305,7 @@ def test_begin_export_records_only_folders_it_actually_granted(monkeypatch, sett
             ["2040942"] if folder_id == "already-granted" else None
         )
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     assert workspace.source_lock_state["folders_granted_by_us"] == ["to-grant"]
     mock_lock.return_value.grant_folder_access.assert_called_once_with(
@@ -314,7 +321,7 @@ def test_begin_export_preserves_existing_source_lock_state_keys(monkeypatch, set
     workspace.source_lock_state = {"some_future_key": "kept"}
 
     _mock_tm, _members, _lock, _logger = _stub_resana_clients(monkeypatch)
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     assert workspace.source_lock_state["some_future_key"] == "kept"
 
@@ -337,7 +344,7 @@ def test_begin_export_saves_lock_state_before_granting_folder_access(
     mock_lock.return_value.grant_folder_access.side_effect = (
         lambda slug, folder_id, user_id: calls.append("grant")
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     assert calls.index("save") < calls.index("grant")
 
@@ -349,7 +356,7 @@ def test_begin_export_records_slug(monkeypatch, settings):
     workspace.title = "TEST Worskspace"
 
     _mock_tm, _members, _lock, _logger = _stub_resana_clients(monkeypatch)
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     assert workspace.source_lock_state["slug"] == "2137419"
 
@@ -374,7 +381,7 @@ def test_begin_export_keeps_previous_run_state_after_crash(monkeypatch, settings
     mock_lock.return_value.get_folder_access_owners.side_effect = (
         lambda slug, folder_id: ["2040942"] if folder_id == "f1" else None
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     mock_lock.return_value.lock_workspace.assert_not_called()
     mock_lock.return_value.grant_folder_access.assert_called_once_with(
@@ -407,7 +414,7 @@ def test_begin_export_records_changes_before_remote_calls(monkeypatch, settings)
             {folder_id: saved_states[-1]}
         )
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     assert state_at_call["lock"]["workspace_locked_by_us"] is True
     assert state_at_call["f1"]["folders_granted_by_us"] == []
@@ -434,7 +441,7 @@ def test_begin_export_grants_again_when_recorded_owners_are_not_us(
         top_level_folder_ids=["f1"],
         folder_access_owners=["999"],
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     mock_lock.return_value.grant_folder_access.assert_called_once_with(
         "2137419", "f1", "2040942"
@@ -459,7 +466,7 @@ def test_begin_export_does_not_regrant_when_recorded_owners_are_us(
         top_level_folder_ids=["f1"],
         folder_access_owners=["2040942"],
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     mock_lock.return_value.grant_folder_access.assert_not_called()
     assert workspace.source_lock_state["folders_granted_by_us"] == ["f1"]
@@ -476,7 +483,7 @@ def test_begin_export_does_not_record_a_grant_that_raised(monkeypatch, settings)
     mock_lock.return_value.grant_folder_access.side_effect = ResanaLockError("nope")
 
     with pytest.raises(ResanaLockError, match="nope"):
-        ResanaSourceBackend().begin_export(workspace)
+        ResanaSourceBackend().begin_export(_run_of(workspace))
 
     assert workspace.source_lock_state["folders_granted_by_us"] == []
 
@@ -492,7 +499,7 @@ def test_begin_export_raises_when_figer_did_not_lock_workspace(monkeypatch, sett
     )
     mock_members.return_value.is_workspace_locked.side_effect = [False, False]
     with pytest.raises(ResanaLockError):
-        ResanaSourceBackend().begin_export(workspace)
+        ResanaSourceBackend().begin_export(_run_of(workspace))
 
     mock_lock.return_value.grant_folder_access.assert_not_called()
     # Still recorded as ours, so finalize_export() retries the unlock.
@@ -507,7 +514,7 @@ def test_begin_export_persists_lock_state_in_database(monkeypatch, settings):
     _mock_tm, _members, _lock, _logger = _stub_resana_clients(
         monkeypatch, is_locked=False, top_level_folder_ids=["f1", "f2"]
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     workspace.refresh_from_db()
     assert workspace.source_lock_state == {
@@ -532,7 +539,7 @@ def test_finalize_export_does_nothing_when_no_slug_recorded(monkeypatch, setting
     _mock_tm, _members, mock_lock, _logger = _stub_resana_clients(
         monkeypatch, stub_members=False, configure_lock=False
     )
-    ResanaSourceBackend().finalize_export(workspace)
+    ResanaSourceBackend().finalize_export(_run_of(workspace))
 
     mock_lock.assert_not_called()
     workspace.save.assert_not_called()
@@ -555,7 +562,7 @@ def test_finalize_export_uses_recorded_slug_without_resolving_it_again(
     _mock_tm, mock_members, _lock, _logger = _stub_resana_clients(
         monkeypatch, lock_instance=manager, configure_lock=False
     )
-    ResanaSourceBackend().finalize_export(workspace)
+    ResanaSourceBackend().finalize_export(_run_of(workspace))
 
     manager.unlock_workspace.assert_called_once_with("recorded-slug")
     mock_members.return_value.find_slug_by_workspace_uuid.assert_not_called()
@@ -579,7 +586,7 @@ def test_finalize_export_does_not_raise_when_lock_client_cannot_be_built(
     mock_tm.return_value.get_token_for_cleanup.side_effect = ResanaTokenExpired(
         "expired"
     )
-    ResanaSourceBackend().finalize_export(workspace)  # must not raise
+    ResanaSourceBackend().finalize_export(_run_of(workspace))  # must not raise
 
     # The workspace may stay locked: an error, not a warning, with what to reverse by hand.
     mock_logger.error.assert_called_once()
@@ -601,7 +608,7 @@ def test_finalize_export_clears_lock_flag_after_successful_unlock(
     }
 
     _stub_resana_clients(monkeypatch)
-    ResanaSourceBackend().finalize_export(workspace)
+    ResanaSourceBackend().finalize_export(_run_of(workspace))
 
     assert workspace.source_lock_state["workspace_locked_by_us"] is False
     assert workspace.source_lock_state["folders_granted_by_us"] == ["f1", "f2"]
@@ -621,7 +628,7 @@ def test_finalize_export_keeps_what_failed_to_be_reversed(monkeypatch, settings)
     manager.unlock_workspace.side_effect = requests.RequestException("boom")
 
     _stub_resana_clients(monkeypatch, lock_instance=manager, configure_lock=False)
-    ResanaSourceBackend().finalize_export(workspace)
+    ResanaSourceBackend().finalize_export(_run_of(workspace))
 
     assert workspace.source_lock_state["workspace_locked_by_us"] is True
     assert workspace.source_lock_state["folders_granted_by_us"] == ["f1", "f2"]
@@ -644,7 +651,7 @@ def test_finalize_export_does_not_raise_when_saving_lock_state_fails(
     _mock_tm, _members, _lock, mock_logger = _stub_resana_clients(
         monkeypatch, stub_logger=True
     )
-    ResanaSourceBackend().finalize_export(workspace)  # must not raise
+    ResanaSourceBackend().finalize_export(_run_of(workspace))  # must not raise
 
     mock_logger.error.assert_called_once()
     assert workspace.source_lock_state in mock_logger.error.call_args[0]
@@ -670,7 +677,7 @@ def test_finalize_export_unlocks_workspace_when_we_locked_it(monkeypatch, settin
     _mock_tm, _members, _lock, _logger = _stub_resana_clients(
         monkeypatch, lock_instance=manager, configure_lock=False, slug="2137419"
     )
-    ResanaSourceBackend().finalize_export(workspace)
+    ResanaSourceBackend().finalize_export(_run_of(workspace))
 
     assert calls == [("unlock", "2137419")]
     manager.release_folder_access.assert_not_called()
@@ -693,7 +700,7 @@ def test_finalize_export_does_not_unlock_workspace_we_did_not_lock(
     _mock_tm, _members, _lock, _logger = _stub_resana_clients(
         monkeypatch, lock_instance=manager, configure_lock=False, slug="2137419"
     )
-    ResanaSourceBackend().finalize_export(workspace)
+    ResanaSourceBackend().finalize_export(_run_of(workspace))
 
     manager.unlock_workspace.assert_not_called()
     manager.release_folder_access.assert_not_called()
@@ -712,7 +719,7 @@ def test_finalize_export_does_not_unlock_when_lock_state_is_missing(
     _mock_tm, _members, _lock, _logger = _stub_resana_clients(
         monkeypatch, lock_instance=manager, configure_lock=False, slug="2137419"
     )
-    ResanaSourceBackend().finalize_export(workspace)
+    ResanaSourceBackend().finalize_export(_run_of(workspace))
 
     manager.unlock_workspace.assert_not_called()
     manager.release_folder_access.assert_not_called()
@@ -733,7 +740,7 @@ def test_finalize_export_does_not_release_or_list_folders(monkeypatch, settings)
     _mock_tm, _members, _lock, _logger = _stub_resana_clients(
         monkeypatch, lock_instance=manager, configure_lock=False, slug="2137419"
     )
-    ResanaSourceBackend().finalize_export(workspace)
+    ResanaSourceBackend().finalize_export(_run_of(workspace))
 
     manager.release_folder_access.assert_not_called()
     manager.list_folders.assert_not_called()
@@ -756,7 +763,7 @@ def test_finalize_export_swallows_error_from_unlock_workspace(monkeypatch, setti
     _mock_tm, _members, _lock, mock_logger = _stub_resana_clients(
         monkeypatch, lock_instance=manager, configure_lock=False, stub_logger=True
     )
-    ResanaSourceBackend().finalize_export(workspace)  # must not raise
+    ResanaSourceBackend().finalize_export(_run_of(workspace))  # must not raise
 
     # The workspace stays frozen for all its members: an error, not a warning.
     mock_logger.error.assert_called_once()
@@ -779,7 +786,7 @@ def test_finalize_export_keeps_lock_recorded_when_defiger_did_not_unlock(
     _mock_tm, _members, mock_lock, _logger = _stub_resana_clients(
         monkeypatch, is_locked=True, configure_lock=False
     )
-    ResanaSourceBackend().finalize_export(workspace)  # must not raise
+    ResanaSourceBackend().finalize_export(_run_of(workspace))  # must not raise
 
     mock_lock.return_value.unlock_workspace.assert_called_once_with("2137419")
     assert workspace.source_lock_state["workspace_locked_by_us"] is True
@@ -805,7 +812,7 @@ def test_finalize_export_unlocks_based_only_on_recorded_flag_ignoring_concurrent
     _mock_tm, _members, _lock, _logger = _stub_resana_clients(
         monkeypatch, lock_instance=manager, configure_lock=False, slug="2137419"
     )
-    ResanaSourceBackend().finalize_export(workspace)
+    ResanaSourceBackend().finalize_export(_run_of(workspace))
 
     manager.unlock_workspace.assert_called_once_with("2137419")
 
@@ -825,7 +832,7 @@ def test_finalize_export_persists_remaining_lock_state_in_database(
     )
 
     _stub_resana_clients(monkeypatch, is_locked=True)
-    ResanaSourceBackend().finalize_export(workspace)
+    ResanaSourceBackend().finalize_export(_run_of(workspace))
 
     workspace.refresh_from_db()
     assert workspace.source_lock_state == {
@@ -848,10 +855,11 @@ def test_begin_export_locks_nothing_when_the_offline_token_is_no_longer_valid(
     mock_tm.return_value.ensure_offline_token.side_effect = ResanaTokenExpired(
         "Resana offline token is no longer valid."
     )
+    run = _run_of(workspace)
     with pytest.raises(ResanaTokenExpired):
-        ResanaSourceBackend().begin_export(workspace)
+        ResanaSourceBackend().begin_export(run)
 
-    mock_tm.assert_called_with(workspace.migration_user)
+    mock_tm.assert_called_with(run.user)
     mock_lock.return_value.lock_workspace.assert_not_called()
     workspace.save.assert_not_called()
 
@@ -872,7 +880,7 @@ def test_finalize_export_unlocks_with_the_cleanup_token(monkeypatch, settings):
     )
     mock_tm.return_value.get_valid_token.side_effect = ResanaTokenExpired()
     mock_tm.return_value.get_token_for_cleanup.return_value = "last-minute"
-    ResanaSourceBackend().finalize_export(workspace)
+    ResanaSourceBackend().finalize_export(_run_of(workspace))
 
     assert mock_lock.call_args.kwargs["access_token"] == "last-minute"
     assert mock_members.call_args.kwargs["access_token"] == "last-minute"
@@ -900,7 +908,7 @@ def test_begin_export_stores_the_portal_id_and_merges_the_placeholder(
     workspace = WorkspaceFactory(source_id="ws-uuid", source_type="resana")
     _stub_resana_clients(monkeypatch)
 
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     assert workspace.portal_id == "2137419"
     assert workspace.organization == organization

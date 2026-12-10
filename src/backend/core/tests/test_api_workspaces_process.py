@@ -5,6 +5,7 @@
 from datetime import timedelta
 from unittest.mock import ANY, MagicMock, patch
 
+from django.db import IntegrityError
 from django.test import override_settings
 from django.utils import timezone
 
@@ -13,10 +14,12 @@ import pytest
 import requests
 import structlog
 from cryptography.fernet import Fernet
+from django_celery_results.models import TaskResult
 from rest_framework.test import APIClient
 
 from core import factories
 from core.api import APIException
+from core.api.views import workspaces_process
 from core.api.views.workspaces_process import (
     WorkspacesProcessAPIView,
     push_workspace_task,
@@ -24,7 +27,7 @@ from core.api.views.workspaces_process import (
 from core.backends.destination import DestinationTokenExpired
 from core.destinations.drive.backend import DriveDestinationBackend
 from core.encryption import decrypt_token, encrypt_token
-from core.models import ExtraTaskInfo, Workspace
+from core.models import ExtraTaskInfo, MigrationRun, Workspace
 from core.retrying_session import _max_attempts_cap
 from core.sources.resana.token_manager import ResanaTokenExpired
 
@@ -268,8 +271,7 @@ def test_refused_resana_session_creates_no_task():
 
     assert response.json()["error_name"] == "ResanaTokenRequired"
     mock_export.delay.assert_not_called()
-    workspace.refresh_from_db()
-    assert workspace.get_destination_status("drive") == Workspace.Status.NONE
+    assert not MigrationRun.objects.filter(workspace=workspace).exists()
 
 
 @override_settings(DRIVE_AUTH_MODE="service_account")
@@ -530,6 +532,154 @@ def test_account_check_tries_the_destination_once(drive_account_exists):
 
 
 # ---------------------------------------------------------------------------
+# Launch: one MigrationRun per workspace
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(name="queued_tasks")
+def fixture_queued_tasks(monkeypatch):
+    """Replace the export task: record the data it is queued with."""
+    queued = []
+
+    def delay(data):
+        task_id = f"task-{len(queued)}"
+        TaskResult.objects.create(task_id=task_id)
+        queued.append(data)
+        return MagicMock(id=task_id)
+
+    monkeypatch.setattr(
+        "core.api.views.workspaces_process.export", MagicMock(delay=delay)
+    )
+    return queued
+
+
+def _launch(user, data):
+    client = APIClient()
+    client.force_login(user)
+    return client.post(
+        "/api/v1.0/workspaces/process", {"workspaces": data}, format="json"
+    )
+
+
+def _owned_workspace(user):
+    workspace = factories.WorkspaceFactory(source_type="osmose")
+    user.workspaces.add(workspace)
+    return workspace
+
+
+def test_launch_starts_a_run_and_queues_its_task(queued_tasks):
+    """A launch creates the PENDING run of the workspace towards the requested
+    destination, queues its export and links the task to it."""
+    user = factories.UserFactory()
+    workspace = _owned_workspace(user)
+
+    response = _launch(user, {str(workspace.id): ["archive"]})
+
+    assert response.status_code == 200
+    run = MigrationRun.objects.get(workspace=workspace)
+    assert run.status == MigrationRun.Status.PENDING
+    assert run.destination == "archive"
+    assert run.user == user
+    assert queued_tasks == [
+        {
+            "migration_run": {"id": str(run.id)},
+            "workspace": {"id": str(workspace.id)},
+            "user": {"id": str(user.id)},
+        }
+    ]
+    task_info = ExtraTaskInfo.objects.get(task_result__task_id="task-0")
+    assert task_info.migration_run == run
+    assert task_info.workspace == workspace
+    assert task_info.user == user
+
+
+@pytest.mark.parametrize(
+    "destinations", [[], ["archive", "drive"], ["unknown"], "archive"]
+)
+def test_launch_needs_exactly_one_known_destination(queued_tasks, destinations):
+    """A workspace is migrated to one destination per run."""
+    user = factories.UserFactory()
+    workspace = _owned_workspace(user)
+
+    response = _launch(user, {str(workspace.id): destinations})
+
+    assert response.status_code == 400
+    assert not MigrationRun.objects.exists()
+    assert not queued_tasks
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        MigrationRun.Status.PENDING,
+        MigrationRun.Status.PROCESSING,
+        MigrationRun.Status.SUCCESS,
+        MigrationRun.Status.FAILURE,
+    ],
+)
+def test_launch_refuses_a_workspace_shown_with_a_run(queued_tasks, status):
+    """A workspace with a run not cleared, finished or not, is not relaunched."""
+    user = factories.UserFactory()
+    workspace = _owned_workspace(user)
+    factories.MigrationRunFactory(workspace=workspace, status=status)
+
+    response = _launch(user, {str(workspace.id): ["archive"]})
+
+    assert response.json()["error_name"] == "WorkspaceAlreadyExporting"
+    assert MigrationRun.objects.filter(workspace=workspace).count() == 1
+    assert not queued_tasks
+
+
+def test_launch_after_cleared_runs_starts_a_new_run(queued_tasks):
+    """Cleared runs are history: the workspace can be migrated again."""
+    user = factories.UserFactory()
+    workspace = _owned_workspace(user)
+    factories.MigrationRunFactory(
+        workspace=workspace, status=MigrationRun.Status.CLEARED
+    )
+
+    response = _launch(user, {str(workspace.id): ["archive"]})
+
+    assert response.status_code == 200
+    assert workspace.current_migration_run().status == MigrationRun.Status.PENDING
+    assert len(queued_tasks) == 1
+
+
+def test_launch_losing_the_race_to_another_launch_is_refused(queued_tasks, monkeypatch):
+    """A launch that saw no run, while another launch of the same workspace
+    started one meanwhile, is refused and queues nothing."""
+    user = factories.UserFactory()
+    workspace = _owned_workspace(user)
+    winner = factories.MigrationRunFactory(
+        workspace=workspace, status=MigrationRun.Status.PENDING
+    )
+    monkeypatch.setattr(Workspace, "current_migration_run", lambda _self: None)
+
+    response = _launch(user, {str(workspace.id): ["archive"]})
+
+    assert response.json()["error_name"] == "WorkspaceAlreadyExporting"
+    assert list(MigrationRun.objects.filter(workspace=workspace)) == [winner]
+    assert not queued_tasks
+
+
+def test_launch_refused_by_the_database_constraint(queued_tasks, monkeypatch):
+    """Two launches past the validation at once: the one the unique constraint
+    refuses is answered as already exporting."""
+    user = factories.UserFactory()
+    workspace = _owned_workspace(user)
+
+    def start(*_args, **_kwargs):
+        raise IntegrityError("uniq_migration_run_in_progress")
+
+    monkeypatch.setattr(workspaces_process, "start_migration_run", start)
+
+    response = _launch(user, {str(workspace.id): ["archive"]})
+
+    assert response.json()["error_name"] == "WorkspaceAlreadyExporting"
+    assert not queued_tasks
+
+
+# ---------------------------------------------------------------------------
 # Launch — the run keeps the request_id of its logs
 # ---------------------------------------------------------------------------
 
@@ -540,12 +690,12 @@ def _push_with_request_id(monkeypatch, request_id):
     export = MagicMock()
     export.delay.return_value.id = task_result.task_id
     monkeypatch.setattr("core.api.views.workspaces_process.export", export)
-    workspace = factories.WorkspaceFactory()
+    run = factories.MigrationRunFactory()
     structlog.contextvars.clear_contextvars()
     if request_id:
         structlog.contextvars.bind_contextvars(request_id=request_id)
     try:
-        push_workspace_task(workspace, factories.UserFactory())
+        push_workspace_task(run)
     finally:
         structlog.contextvars.clear_contextvars()
     return ExtraTaskInfo.objects.get(task_result=task_result)

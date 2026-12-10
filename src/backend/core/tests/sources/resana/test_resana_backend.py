@@ -12,16 +12,24 @@ from core.backends.source import (
     SourceFolder,
     SourceWorkspace,
 )
+from core.models import MigrationRun
 from core.sources.resana.backend import ResanaSourceBackend
 from core.sources.resana.token_manager import ResanaTokenExpired
 
 pytestmark = pytest.mark.django_db
 
 
-def _make_workspace(user=None):
+def _run_of(workspace, user=None):
+    """A run of workspace, started by user."""
+    run = MagicMock(spec=MigrationRun)
+    run.workspace = workspace
+    run.user = user or MagicMock()
+    return run
+
+
+def _make_workspace():
     ws = MagicMock()
     ws.source_id = "ws-uuid"
-    ws.migration_user = user or MagicMock()
     ws.source_lock_state = {}
     return ws
 
@@ -646,17 +654,17 @@ def test_get_workspaces_keeps_unlocked_workspaces_when_locked_listing_fails(
 # ---------------------------------------------------------------------------
 
 
-def test_get_workspace_structure_stores_migration_user(settings):
+def test_get_workspace_structure_stores_the_run_user(settings):
     settings.RESANA_API_ENDPOINT = "https://resana.example.com/api"
     user = MagicMock()
-    workspace = _make_workspace(user)
+    workspace = _make_workspace()
     backend = ResanaSourceBackend()
 
     with patch("core.sources.resana.backend.ResanaTokenManager") as mock_tm:
         mock_tm.return_value.get_valid_token.return_value = "tok"
         with patch("core.sources.resana.backend.InterstisClient") as mock_client:
             mock_client.return_value.explore.return_value = []
-            backend.get_workspace_structure(workspace)
+            backend.get_workspace_structure(_run_of(workspace, user))
 
     assert backend._user is user
 
@@ -681,7 +689,7 @@ def test_get_workspace_structure_flat_folder(settings):
         mock_tm.return_value.get_valid_token.return_value = "tok"
         with patch("core.sources.resana.backend.InterstisClient") as mock_client:
             mock_client.return_value.explore.side_effect = explore_side_effect
-            result = ResanaSourceBackend().get_workspace_structure(workspace)
+            result = ResanaSourceBackend().get_workspace_structure(_run_of(workspace))
 
     assert isinstance(result, SourceFolder)
     assert len(result.children) == 1
@@ -721,7 +729,7 @@ def test_get_workspace_structure_unescapes_html_entities_in_names(settings):
         mock_tm.return_value.get_valid_token.return_value = "tok"
         with patch("core.sources.resana.backend.InterstisClient") as mock_client:
             mock_client.return_value.explore.side_effect = explore_side_effect
-            result = ResanaSourceBackend().get_workspace_structure(workspace)
+            result = ResanaSourceBackend().get_workspace_structure(_run_of(workspace))
 
     assert result.children[0].name == "Suivi budgétaire & RH"
     assert result.files[0].name == "Compte-rendu <final> d'équipe"
@@ -735,7 +743,7 @@ def test_get_workspace_structure_empty_workspace(settings):
         mock_tm.return_value.get_valid_token.return_value = "tok"
         with patch("core.sources.resana.backend.InterstisClient") as mock_client:
             mock_client.return_value.explore.return_value = []
-            result = ResanaSourceBackend().get_workspace_structure(workspace)
+            result = ResanaSourceBackend().get_workspace_structure(_run_of(workspace))
 
     assert isinstance(result, SourceFolder)
     assert result.name == ""
@@ -759,7 +767,7 @@ def test_get_workspace_structure_normalises_extension_without_dot(settings):
         mock_tm.return_value.get_valid_token.return_value = "tok"
         with patch("core.sources.resana.backend.InterstisClient") as mock_client:
             mock_client.return_value.explore.side_effect = explore_side_effect
-            result = ResanaSourceBackend().get_workspace_structure(workspace)
+            result = ResanaSourceBackend().get_workspace_structure(_run_of(workspace))
 
     assert result.files[0].extension == ".jpg"
 
@@ -787,7 +795,7 @@ def test_get_workspace_structure_recurses_into_subfolders(settings):
         mock_tm.return_value.get_valid_token.return_value = "tok"
         with patch("core.sources.resana.backend.InterstisClient") as mock_client:
             mock_client.return_value.explore.side_effect = explore_side_effect
-            result = ResanaSourceBackend().get_workspace_structure(workspace)
+            result = ResanaSourceBackend().get_workspace_structure(_run_of(workspace))
 
     assert len(result.children) == 1
     subfolder = result.children[0]
@@ -821,7 +829,7 @@ def test_get_workspace_structure_deep_nesting(settings):
         mock_tm.return_value.get_valid_token.return_value = "tok"
         with patch("core.sources.resana.backend.InterstisClient") as mock_client:
             mock_client.return_value.explore.side_effect = explore_side_effect
-            result = ResanaSourceBackend().get_workspace_structure(workspace)
+            result = ResanaSourceBackend().get_workspace_structure(_run_of(workspace))
 
     lvl1 = result.children[0]
     assert lvl1.name == "Level1"
@@ -845,7 +853,7 @@ def test_get_workspace_structure_empty_subfolder_does_not_crash(settings):
         mock_tm.return_value.get_valid_token.return_value = "tok"
         with patch("core.sources.resana.backend.InterstisClient") as mock_client:
             mock_client.return_value.explore.side_effect = explore_side_effect
-            result = ResanaSourceBackend().get_workspace_structure(workspace)
+            result = ResanaSourceBackend().get_workspace_structure(_run_of(workspace))
 
     assert len(result.children) == 1
     assert result.children[0].name == "Empty"
@@ -913,7 +921,7 @@ def test_prepare_export_populates_members_when_workspace_found(settings):
         mock_tm.return_value.get_valid_token.return_value = "tok"
         with patch("core.sources.resana.backend.ResanaMembersClient") as mock_client:
             _patch_members_client(mock_client, members=members)
-            ResanaSourceBackend().prepare_export(workspace, "/tmp/workdir")
+            ResanaSourceBackend().prepare_export(_run_of(workspace), "/tmp/workdir")
 
     assert workspace.members == members
     workspace.save.assert_called_once()
@@ -929,7 +937,7 @@ def test_prepare_export_resolves_slug_by_workspace_source_id(settings):
         mock_tm.return_value.get_valid_token.return_value = "tok"
         with patch("core.sources.resana.backend.ResanaMembersClient") as mock_client:
             _patch_members_client(mock_client)
-            ResanaSourceBackend().prepare_export(workspace, "/tmp/workdir")
+            ResanaSourceBackend().prepare_export(_run_of(workspace), "/tmp/workdir")
 
     mock_client.return_value.find_slug_by_workspace_uuid.assert_called_once_with(
         "ws-uuid"
@@ -946,7 +954,7 @@ def test_prepare_export_does_nothing_when_slug_not_found(settings):
         mock_tm.return_value.get_valid_token.return_value = "tok"
         with patch("core.sources.resana.backend.ResanaMembersClient") as mock_client:
             _patch_members_client(mock_client, slug=None)
-            ResanaSourceBackend().prepare_export(workspace, "/tmp/workdir")
+            ResanaSourceBackend().prepare_export(_run_of(workspace), "/tmp/workdir")
 
     mock_client.return_value.list_workspace_members.assert_not_called()
     workspace.save.assert_not_called()
@@ -964,17 +972,17 @@ def test_prepare_export_logs_warning_when_slug_not_found(settings):
     ):
         mock_tm.return_value.get_valid_token.return_value = "tok"
         _patch_members_client(mock_client, slug=None)
-        ResanaSourceBackend().prepare_export(workspace, "/tmp/workdir")
+        ResanaSourceBackend().prepare_export(_run_of(workspace), "/tmp/workdir")
 
     mock_logger.warning.assert_called_once()
     assert "ws-uuid" in mock_logger.warning.call_args[0]
 
 
-def test_prepare_export_uses_migration_user_token(settings):
-    """prepare_export() authenticates via the workspace's migration_user."""
+def test_prepare_export_uses_the_run_user_token(settings):
+    """prepare_export() authenticates via the user of the run."""
     settings.RESANA_WEB_ENDPOINT = "https://resana-web.example.test"
     user = MagicMock()
-    workspace = _make_workspace(user)
+    workspace = _make_workspace()
     workspace.title = "TEST Worskspace"
 
     with patch("core.sources.resana.backend.ResanaTokenManager") as mock_tm:
@@ -983,7 +991,9 @@ def test_prepare_export_uses_migration_user_token(settings):
         mock_tm.return_value.get_csrf_token.return_value = "csrf-value"
         with patch("core.sources.resana.backend.ResanaMembersClient") as mock_client:
             _patch_members_client(mock_client)
-            ResanaSourceBackend().prepare_export(workspace, "/tmp/workdir")
+            ResanaSourceBackend().prepare_export(
+                _run_of(workspace, user), "/tmp/workdir"
+            )
 
     mock_tm.assert_called_once_with(user)
     mock_client.assert_called_once_with(
