@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('core', '0029_workspace_upload_errors'),
+        ('core', '0031_organization_admin_reporting'),
     ]
 
     operations = [
