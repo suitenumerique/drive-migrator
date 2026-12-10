@@ -29,7 +29,13 @@ from core.processing.integrity import REPORT_COLUMNS, Stage, rows_by_severity
 from core.sources.resana.token_manager import ResanaTokenManager
 
 from . import models
-from .models import ExtraTaskInfo, MigrationRun, Workspace
+from .models import (
+    ExtraTaskInfo,
+    MigrationRun,
+    Workspace,
+    current_run_status,
+    prefetch_migration_runs_by_relevance,
+)
 
 
 @admin.register(models.User)
@@ -260,6 +266,27 @@ class MigrationRunAdmin(admin.ModelAdmin):
     raw_id_fields = ("workspace", "user", "source_token", "destination_token")
 
 
+class CurrentRunStatusFilter(admin.SimpleListFilter):
+    """Filter on the status the Status column shows: that of the most
+    relevant run, as the workspace API sorts it."""
+
+    title = "status"
+    parameter_name = "run_status"
+
+    def lookups(self, request, model_admin):
+        return Workspace.Status.choices
+
+    def queryset(self, request, queryset):
+        if self.value() is None:
+            return queryset
+        run_statuses = {
+            Workspace.Status.PENDING: MigrationRun.IN_PROGRESS_STATUSES,
+        }.get(self.value(), [self.value()])
+        return queryset.annotate(current_run_status=current_run_status()).filter(
+            current_run_status__in=run_statuses
+        )
+
+
 @admin.register(models.Workspace)
 class WorkspaceAdmin(admin.ModelAdmin):
     list_display = (
@@ -268,21 +295,41 @@ class WorkspaceAdmin(admin.ModelAdmin):
         "source_type",
         "title",
         "organization",
-        "status",
-        "destination_statuses",
+        "get_status",
+        "get_destination_statuses",
         "get_migration_user_email",
     )
-    list_filter = ("status", "source_type", "is_file_integrity_tracked", "organization")
+    list_filter = (
+        CurrentRunStatusFilter,
+        "source_type",
+        "is_file_integrity_tracked",
+        "organization",
+    )
     autocomplete_fields = ("organization",)
     search_fields = (
         "id",
         "source_id",
         "portal_id",
         "title",
-        "migration_user__email",
+        "migration_runs__user__email",
         "user__email",
     )
     inlines = [MigrationRunAdminInline, ExtraTaskInfoAdminInline]
+
+    def get_queryset(self, request):
+        return (
+            super()
+            .get_queryset(request)
+            .prefetch_related(prefetch_migration_runs_by_relevance("user"))
+        )
+
+    @admin.display(description="Status")
+    def get_status(self, obj):
+        return obj.run_status
+
+    @admin.display(description="Destination statuses")
+    def get_destination_statuses(self, obj):
+        return obj.run_destination_statuses
 
     def formfield_for_dbfield(self, db_field, request, **kwargs):
         if db_field.name == "is_file_integrity_tracked":
@@ -293,11 +340,10 @@ class WorkspaceAdmin(admin.ModelAdmin):
 
     actions = ["export_as_csv"]
 
+    @admin.display(description="User email")
     def get_migration_user_email(self, obj):
-        return obj.migration_user.email if obj.migration_user else ""
-
-    get_migration_user_email.short_description = "User email"
-    get_migration_user_email.admin_order_field = "migration_user__email"
+        run = obj.current_migration_run()
+        return run.user.email if run and run.user else ""
 
     def export_as_csv(self, request, queryset):
         meta = self.model._meta  # noqa: SLF001
@@ -330,7 +376,9 @@ class WorkspaceAdmin(admin.ModelAdmin):
     def _export_csv_row(backend, workspace):
         """domain email, titre du workspace, organisation destination, date,
         archive (o/n), resana (o/n), drive (o/n), id du dossier racine Drive"""
-        user = workspace.migration_user
+        run = workspace.current_migration_run()
+        user = run.user if run else None
+        latest_runs = workspace.latest_migration_runs()
         task_info = (
             ExtraTaskInfo.objects.filter(workspace=workspace).order_by("-id").first()
         )
@@ -344,10 +392,17 @@ class WorkspaceAdmin(admin.ModelAdmin):
                 else ""
             ),
             task_info.task_result.date_done if task_info else "",
-            workspace.get_destination_status("archive"),
-            workspace.get_destination_status("resana"),
-            workspace.get_destination_status("drive"),
-            workspace.get_destination_metadata("drive").get("workspace_id", ""),
+            *(
+                latest_runs[name].workspace_status
+                if name in latest_runs
+                else Workspace.Status.NONE
+                for name in ("archive", "resana", "drive")
+            ),
+            (
+                latest_runs["drive"].destination_metadata.get("workspace_id", "")
+                if "drive" in latest_runs
+                else ""
+            ),
         ]
 
     export_as_csv.short_description = "Export Selected"
