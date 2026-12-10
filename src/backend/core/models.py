@@ -18,12 +18,15 @@ from django.utils import timezone
 from django.utils.functional import lazy
 from django.utils.translation import gettext_lazy as _
 
+import structlog
 from django_celery_results.models import TaskResult
 from timezone_field import TimeZoneField
 
 from core.backends.destination import DestinationRegistry
 
 logger = getLogger(__name__)
+# New logs are structured (event and fields); the older ones above stay as is.
+run_logger = structlog.get_logger(__name__)
 
 
 # pylint: disable-next=fixme
@@ -658,6 +661,31 @@ class MigrationRun(BaseModel):
         if started:
             self.status = self.Status.PROCESSING
         return bool(started)
+
+    def finish(self, status: str) -> bool:
+        """Save the outcome of this run, SUCCESS or FAILURE, if it is still in
+        progress.
+
+        False, and nothing changed, when the run left its progress meanwhile:
+        a run cleared while its export ran stays cleared.
+        """
+        if status not in (self.Status.SUCCESS, self.Status.FAILURE):
+            raise ValueError(f"A run finishes as SUCCESS or FAILURE, not {status}")
+        finished = MigrationRun.objects.filter(
+            id=self.id, status__in=self.IN_PROGRESS_STATUSES
+        ).update(status=status, updated_at=timezone.now())
+        if finished:
+            self.status = status
+        else:
+            # Cleared meanwhile, or already finished (e.g. a task failing after
+            # its destination succeeded): nothing to save.
+            run_logger.info(
+                "migration_run_outcome_not_saved",
+                migration_run_id=str(self.id),
+                workspace_id=str(self.workspace_id),
+                status=status,
+            )
+        return bool(finished)
 
     def reset_errors(self) -> None:
         """Clear the file errors of an earlier attempt of this run, so its

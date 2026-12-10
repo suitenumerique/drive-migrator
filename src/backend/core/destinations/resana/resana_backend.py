@@ -224,8 +224,10 @@ class ResanaBackend:
         run.save(update_fields=["destination_metadata", "updated_at"])
 
         if job_status in ("completed", "failed"):
-            get_logger().info("Setting status to success ...")
-            run.set_status(MigrationRun.Status.SUCCESS)
+            if run.finish(MigrationRun.Status.SUCCESS):
+                get_logger().info("Status set to success")
+
+            # The job ran even for a run cleared meanwhile: its user is told.
 
             resana_url = "https://resana.numerique.gouv.fr/public/"
             if job_status == "completed":
