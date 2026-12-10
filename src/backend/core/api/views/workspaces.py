@@ -19,7 +19,7 @@ from ...models import (
     current_run_status,
     prefetch_migration_runs_by_relevance,
 )
-from ...processing.folder_helper import ArchiveManager
+from ...processing.folder_helper import ARCHIVE_S3_KEY, ArchiveManager
 from ...processing.rejected_files import RejectedFilesArchive
 from ...sources.osmose.serializers import WorkspaceSerializer
 from ..filters import MultipleValueFilter
@@ -73,11 +73,10 @@ class WorkspacesViewset(viewsets.ReadOnlyModelViewSet):  # pylint: disable=too-m
 
     @action(detail=True)
     def download_archive(self, request, *args, **kwargs):
-        helper = ArchiveManager()
-        workspace = self.get_object()
-        return Response(
-            {"url": helper.get_download_url(workspace.latest_migration_run("archive"))}
-        )
+        run = self.get_object().latest_migration_run("archive")
+        if run is None or not run.destination_metadata.get(ARCHIVE_S3_KEY):
+            raise NotFound("This workspace has no archive.")
+        return Response({"url": ArchiveManager().get_download_url(run)})
 
     @extend_schema(
         parameters=[

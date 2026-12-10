@@ -43,7 +43,11 @@ def test_download_archive_other_user_workspace_not_found():
 def test_download_archive_authenticated_owner():
     """The owning authenticated user gets a presigned download URL."""
     user = factories.UserFactory()
-    workspace = factories.WorkspaceFactory()
+    workspace = factories.MigrationRunFactory(
+        destination="archive",
+        status="SUCCESS",
+        destination_metadata={"s3_key": "ws.zip"},
+    ).workspace
     user.workspaces.add(workspace)
     client = APIClient()
     client.force_login(user)
@@ -306,6 +310,24 @@ def test_resana_actions_need_a_resana_run(action):
 
     response = _owner_client(workspace).get(
         f"/api/v1.0/workspaces/{workspace.id}/{action}/"
+    )
+
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "run_kwargs",
+    [
+        {"destination": "drive", "status": "SUCCESS"},
+        {"destination": "archive", "status": "FAILURE"},
+    ],
+)
+def test_download_archive_not_found_without_an_archive(run_kwargs):
+    """No archive run, or one that uploaded no zip: 404, not a server error."""
+    run = factories.MigrationRunFactory(**run_kwargs)
+
+    response = _owner_client(run.workspace).get(
+        f"/api/v1.0/workspaces/{run.workspace_id}/download_archive/"
     )
 
     assert response.status_code == 404

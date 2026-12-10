@@ -12,7 +12,7 @@ from core.backends.destination import (
 )
 from core.mails_manager import MailsManager
 from core.models import MigrationRun
-from core.processing.folder_helper import ArchiveManager
+from core.processing.folder_helper import ARCHIVE_S3_KEY, ArchiveManager
 
 
 class ArchiveDestinationBackend(AbstractDestinationBackend):
@@ -41,7 +41,7 @@ class ArchiveDestinationBackend(AbstractDestinationBackend):
         manager.zip_workspace_folder(workspace)
         if csv_path:
             os.remove(csv_path)
-        run.destination_metadata["s3_key"] = manager.upload_archive(workspace)
+        run.destination_metadata[ARCHIVE_S3_KEY] = manager.upload_archive(workspace)
         run.save(update_fields=["destination_metadata", "updated_at"])
         title = _(f"Votre archive de l'espace {workspace.title} est prête !")
         download_url = f"{settings.LOGIN_REDIRECT_URL}/download-archive/?workspaceId={workspace.id}"
