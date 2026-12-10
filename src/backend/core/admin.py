@@ -238,6 +238,27 @@ class ExtraTaskInfoAdminInline(admin.TabularInline):
         return obj.task_result.date_done
 
 
+class MigrationRunAdminInline(admin.TabularInline):
+    model = models.MigrationRun
+    fk_name = "workspace"
+    can_delete = False
+    fields = ["created_at", "status", "destination", "user", "is_truncated"]
+    readonly_fields = fields
+    max_num = 0
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related("user")
+
+
+@admin.register(models.MigrationRun)
+class MigrationRunAdmin(admin.ModelAdmin):
+    list_display = ("id", "workspace", "destination", "status", "user", "created_at")
+    list_filter = ("status", "destination")
+    search_fields = ("id", "workspace__title", "workspace__source_id", "user__email")
+    list_select_related = ("workspace", "user")
+    raw_id_fields = ("workspace", "user", "source_token", "destination_token")
+
+
 @admin.register(models.Workspace)
 class WorkspaceAdmin(admin.ModelAdmin):
     list_display = (
@@ -260,7 +281,7 @@ class WorkspaceAdmin(admin.ModelAdmin):
         "migration_user__email",
         "user__email",
     )
-    inlines = [ExtraTaskInfoAdminInline]
+    inlines = [MigrationRunAdminInline, ExtraTaskInfoAdminInline]
 
     def formfield_for_dbfield(self, db_field, request, **kwargs):
         if db_field.name == "is_file_integrity_tracked":
