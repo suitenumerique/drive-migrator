@@ -102,16 +102,67 @@ def test_reset_resana_connection_applies_to_every_selected_user():
         assert user.resana_access_token == ""
 
 
-def test_workspace_changelist_renders_with_migration_user():
+def test_workspace_changelist_renders_with_a_run():
     """The Workspace changelist must render without crashing on User field lookups."""
     admin_user = UserFactory(is_staff=True, is_superuser=True)
-    WorkspaceFactory(migration_user=UserFactory())
+    MigrationRunFactory(user=UserFactory())
     client = Client()
     client.force_login(admin_user)
 
     response = client.get("/admin/core/workspace/")
 
     assert response.status_code == 200
+
+
+def test_workspace_changelist_loads_run_users_in_constant_queries(
+    django_assert_max_num_queries,
+):
+    """The run users shown in the changelist come with the prefetched runs."""
+    for _ in range(5):
+        MigrationRunFactory(user=UserFactory())
+    client = Client()
+    client.force_login(UserFactory(is_staff=True, is_superuser=True))
+    client.get("/admin/core/workspace/")
+    with django_assert_max_num_queries(12) as captured:
+        response = client.get("/admin/core/workspace/")
+    baseline = len(captured)
+    for _ in range(5):
+        MigrationRunFactory(user=UserFactory())
+
+    with django_assert_max_num_queries(baseline):
+        response = client.get("/admin/core/workspace/")
+
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "status, expected",
+    [
+        ("FAILURE", ["failed"]),
+        ("SUCCESS", ["cleared_then_migrated"]),
+        ("PENDING", ["processing"]),
+        ("NONE", ["never_launched"]),
+    ],
+)
+def test_workspace_status_filter_follows_the_status_shown(status, expected):
+    """The admin status filter matches the status of the run the Status column
+    shows, not the cleared or older runs of the workspace."""
+    MigrationRunFactory(workspace=WorkspaceFactory(title="failed"), status="FAILURE")
+    cleared_then_migrated = WorkspaceFactory(title="cleared_then_migrated")
+    MigrationRunFactory(workspace=cleared_then_migrated, status="CLEARED")
+    MigrationRunFactory(workspace=cleared_then_migrated, status="SUCCESS")
+    MigrationRunFactory(
+        workspace=WorkspaceFactory(title="processing"), status="PROCESSING"
+    )
+    WorkspaceFactory(title="never_launched")
+    client = Client()
+    client.force_login(UserFactory(is_staff=True, is_superuser=True))
+
+    response = client.get("/admin/core/workspace/", {"run_status": status})
+
+    assert response.status_code == 200
+    shown = sorted(workspace.title for workspace in response.context["cl"].result_list)
+    assert shown == expected
 
 
 def _admin_client():
@@ -388,19 +439,24 @@ def test_workspace_export_as_csv_writes_one_line_per_workspace():
         resana_organization_uuid="org-uuid",
     )
     user = UserFactory(email="alice@example.com")
-    migrated = WorkspaceFactory(
-        title="Migrated",
-        migration_user=user,
-        destination_statuses={
-            "archive": "SUCCESS",
-            "resana": "FAILURE",
-            "drive": "SUCCESS",
-        },
-        destination_metadata={"drive": {"workspace_id": "drive-root-id"}},
-    )
+    migrated = WorkspaceFactory(title="Migrated")
+    for destination, status in [
+        ("archive", "SUCCESS"),
+        ("resana", "FAILURE"),
+        ("drive", "SUCCESS"),
+    ]:
+        MigrationRunFactory(
+            workspace=migrated,
+            user=user,
+            destination=destination,
+            status=status,
+            destination_metadata=(
+                {"workspace_id": "drive-root-id"} if destination == "drive" else {}
+            ),
+        )
     # TaskResult.date_done is set automatically on save.
     date_done = _extra_task(migrated, user=user).task_result.date_done
-    orphan = WorkspaceFactory(title="Orphan", migration_user=None)
+    orphan = WorkspaceFactory(title="Orphan")
     model_admin = WorkspaceAdmin(Workspace, admin.site)
 
     response = model_admin.export_as_csv(
@@ -435,6 +491,65 @@ def test_workspace_export_as_csv_writes_one_line_per_workspace():
         ],
         ["", "", "Orphan", "", "", "NONE", "NONE", "NONE", ""],
     ]
+
+
+def _export_csv(workspaces):
+    """export_as_csv on the queryset the admin gives it: that of get_queryset."""
+    request = RequestFactory().get("/")
+    model_admin = WorkspaceAdmin(Workspace, admin.site)
+    queryset = model_admin.get_queryset(request).filter(
+        pk__in=[workspace.pk for workspace in workspaces]
+    )
+    response = model_admin.export_as_csv(request, queryset)
+    return list(csv.reader(io.StringIO(response.content.decode())))[1:]
+
+
+def test_workspace_export_as_csv_leaves_out_the_date_of_a_cleared_run():
+    """The date is that of the latest run not cleared, as the status columns."""
+    workspace = WorkspaceFactory()
+    date_done = _extra_task(workspace, task_id="shown").task_result.date_done
+    cleared = _extra_task(workspace, task_id="cleared")
+    cleared.migration_run = MigrationRunFactory(workspace=workspace, status="CLEARED")
+    cleared.save()
+
+    assert _export_csv([workspace])[0][4] == str(date_done)
+
+
+def test_workspace_export_as_csv_reads_in_constant_queries():
+    """Exporting more workspaces adds no query."""
+    ResanaEmailMapping.objects.create(
+        domain="example.com",
+        resana_organization_name="Org",
+        resana_organization_uuid="org-uuid",
+    )
+    workspaces = []
+    for index in range(4):
+        workspace = WorkspaceFactory()
+        user = UserFactory(email=f"user-{index}@example.com")
+        MigrationRunFactory(workspace=workspace, user=user, destination="drive")
+        _extra_task(workspace, user=user, task_id=f"task-{index}")
+        workspaces.append(workspace)
+
+    with CaptureQueriesContext(connection) as one:
+        _export_csv(workspaces[:1])
+    with CaptureQueriesContext(connection) as four:
+        rows = _export_csv(workspaces)
+
+    assert len(rows) == 4
+    assert len(four.captured_queries) == len(one.captured_queries)
+
+
+def test_workspace_change_form_leaves_out_the_columns_replaced_by_runs():
+    """The run columns of Workspace are not editable: nothing reads them."""
+    workspace = WorkspaceFactory()
+
+    response = _admin_client().get(f"/admin/core/workspace/{workspace.pk}/change/")
+
+    assert response.status_code == 200
+    fields = response.context["adminform"].form.fields
+    assert "title" in fields
+    for name in WorkspaceAdmin.exclude:
+        assert name not in fields
 
 
 def _retry_request():
