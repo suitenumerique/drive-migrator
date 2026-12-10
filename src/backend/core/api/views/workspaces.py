@@ -11,7 +11,13 @@ from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 
 from ...backends.destination import DestinationRegistry
-from ...models import ExtraTaskInfo, Workspace
+from ...models import (
+    ExtraTaskInfo,
+    MigrationRun,
+    Workspace,
+    current_run_status,
+    prefetch_migration_runs_by_relevance,
+)
 from ...processing.folder_helper import ArchiveManager
 from ...processing.rejected_files import RejectedFilesArchive
 from ...sources.osmose.serializers import WorkspaceSerializer
@@ -31,8 +37,15 @@ class WorkspacesFilterSet(FilterSet):
 
 def with_latest_integrity(queryset):
     """Annotate each workspace with the integrity counts of its latest run,
-    read from the database instead of loading every report."""
-    latest_run = ExtraTaskInfo.objects.filter(workspace=OuterRef("pk")).order_by("-id")
+    read from the database instead of loading every report.
+
+    A cleared run is hidden from its workspace: its report is left out too.
+    """
+    latest_run = (
+        ExtraTaskInfo.objects.filter(workspace=OuterRef("pk"))
+        .exclude(migration_run__status=MigrationRun.Status.CLEARED)
+        .order_by("-id")
+    )
 
     def latest(field):
         return Subquery(latest_run.values(field)[:1], output_field=JSONField())
@@ -58,8 +71,10 @@ class WorkspacesViewset(viewsets.ReadOnlyModelViewSet):  # pylint: disable=too-m
     def get_queryset(self):
         user = self.request.user
         # Stable pagination; the frontend groups workspaces by status itself.
-        return with_latest_integrity(user.workspaces.all()).order_by(
-            "status", Lower("title")
+        return (
+            with_latest_integrity(user.workspaces.all())
+            .prefetch_related(prefetch_migration_runs_by_relevance())
+            .order_by(current_run_status(), Lower("title"))
         )
 
     @action(detail=True)

@@ -13,6 +13,7 @@ and this project adheres to
 - ✨(backend) add the Token and MigrationRun models
 - ✨(backend) read the migration runs of a workspace #368
 - ✨(backend) show the migration runs in the admin #369
+- ✨(backend) read the migration runs in the workspace API #371
 
 ### Changed
 
