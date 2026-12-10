@@ -10,9 +10,11 @@ from django.utils import timezone
 import pytest
 from django_celery_results.models import TaskResult
 
+from core import factories
 from core.backends.source import SourceFile, SourceFolder
-from core.models import ExtraTaskInfo, User, Workspace
+from core.models import ExtraTaskInfo, MigrationRun, User, Workspace
 from core.processing.tasks import (
+    _get_run,
     cleanup_workspace_dir,
     create_task_result_on_publish,
     debug_folder,
@@ -40,8 +42,6 @@ def workspace():
     ws = MagicMock(spec=Workspace)
     ws.id = "ws-1"
     ws.title = "My Workspace"
-    ws.destination_statuses = {}
-    ws.get_destination_status.return_value = Workspace.Status.PENDING
     ws.is_file_integrity_tracked = False
     return ws
 
@@ -53,16 +53,40 @@ def user():
     return u
 
 
-def _run_export(workspace, user, dest_backends=None, source_folder=None):
+@pytest.fixture()
+def run(workspace, user):
+    """The Drive run the export task migrates."""
+    migration_run = MagicMock(spec=MigrationRun)
+    migration_run.id = "run-1"
+    migration_run.workspace = workspace
+    migration_run.user = user
+    migration_run.destination = "drive"
+    migration_run.is_truncated = False
+    migration_run.download_errors = []
+    migration_run.upload_errors = []
+    migration_run.destination_metadata = {}
+    return migration_run
+
+
+@pytest.fixture(autouse=True)
+def clear_previous_runs():
+    """The zips of earlier runs are looked up in the database: not here."""
+    with patch(
+        "core.processing.tasks.RejectedFilesArchive.clear_previous_runs"
+    ) as mock_clear:
+        yield mock_clear
+
+
+EXPORT_DATA = {"migration_run": {"id": "run-1"}}
+
+
+def _run_export(run, dest_backend=None, source_folder=None):
     """Helper: run the export task with standard mocks in place."""
-    if dest_backends is None:
-        dest_backends = []
     if source_folder is None:
         source_folder = SourceFolder(name="root")
 
     with (
-        patch("core.models.Workspace.objects.get", return_value=workspace),
-        patch("core.models.User.objects.get", return_value=user),
+        patch("core.processing.tasks._get_run", return_value=run),
         patch("core.processing.tasks.SourceManager") as mock_source_manager_cls,
         patch("core.processing.tasks.FolderCreator") as mock_folder_creator_cls,
         patch("core.processing.tasks.DestinationRegistry") as mock_dest_registry,
@@ -72,9 +96,10 @@ def _run_export(workspace, user, dest_backends=None, source_folder=None):
         )
         mock_source_backend.get_workspace_structure.return_value = source_folder
         mock_folder_creator_cls.return_value.create_folder.return_value = "/tmp/ws-1"
-        mock_dest_registry.get_all.return_value = dest_backends
+        if dest_backend is not None:
+            mock_dest_registry.get.return_value = dest_backend
 
-        export({"workspace": {"id": "ws-1"}, "user": {"id": "user-1"}})  # pylint: disable=no-value-for-parameter
+        export(EXPORT_DATA)  # pylint: disable=no-value-for-parameter
 
         return (
             mock_source_backend,
@@ -83,112 +108,117 @@ def _run_export(workspace, user, dest_backends=None, source_folder=None):
         )
 
 
-def test_export_fetches_workspace_and_user(workspace, user):
-    """export() loads Workspace and User from the database."""
+@pytest.mark.django_db
+def test_export_loads_the_run_and_marks_it_processing():
+    """export() loads the run named in its data and sets it PROCESSING."""
+    run = factories.MigrationRunFactory()
     with (
-        patch(
-            "core.models.Workspace.objects.get", return_value=workspace
-        ) as mock_ws_get,
-        patch("core.models.User.objects.get", return_value=user) as mock_user_get,
         patch("core.processing.tasks.SourceManager") as mock_sm,
         patch("core.processing.tasks.FolderCreator") as mock_fc,
         patch("core.processing.tasks.DestinationRegistry") as mock_dr,
+        patch("core.processing.tasks.IntegrityTracker"),
+        patch("core.processing.tasks.log_token_status"),
     ):
-        mock_sm.return_value.get_backend.return_value.get_workspace_structure.return_value = SourceFolder(
-            name="root"
-        )
+        source_backend = mock_sm.return_value.get_backend.return_value
+        source_backend.get_workspace_structure.return_value = SourceFolder(name="root")
         mock_fc.return_value.create_folder.return_value = "/tmp/ws-1"
-        mock_dr.get_all.return_value = []
+        mock_fc.return_value.failed_files = []
 
-        export({"workspace": {"id": "ws-1"}, "user": {"id": "user-1"}})  # pylint: disable=no-value-for-parameter
+        export({"migration_run": {"id": str(run.id)}})  # pylint: disable=no-value-for-parameter
 
-    mock_ws_get.assert_called_once_with(id="ws-1")
-    mock_user_get.assert_called_once_with(id="user-1")
+    source_backend.begin_export.assert_called_once_with(run)
+    mock_dr.get.assert_called_once_with("drive")
+    mock_dr.get.return_value.export.assert_called_once_with(run, "/tmp/ws-1")
+    run.refresh_from_db()
+    assert run.status == MigrationRun.Status.PROCESSING
 
 
-def test_export_calls_get_workspace_structure(workspace, user):
+@pytest.mark.django_db
+def test_export_queued_before_migration_runs_takes_the_run_in_progress():
+    """A task queued before MigrationRun only names its workspace: it migrates
+    the run in progress of that workspace."""
+    run = factories.MigrationRunFactory()
+
+    assert _get_run({"workspace": {"id": str(run.workspace_id)}}) == run
+
+
+def test_export_calls_get_workspace_structure(run):
     """export() calls source_backend.get_workspace_structure() to get the folder tree."""
-    source_backend, _, _ = _run_export(workspace, user)
-    source_backend.get_workspace_structure.assert_called_once_with(workspace)
+    source_backend, _, _ = _run_export(run)
+    source_backend.get_workspace_structure.assert_called_once_with(run)
 
 
-def test_export_skips_file_truncation_when_limit_is_zero(workspace, user, settings):
+def test_export_skips_file_truncation_when_limit_is_zero(run, settings):
     """export() does not touch the folder tree when the limit is 0."""
     settings.MIGRATION_FILE_LIMIT_PER_WORKSPACE = 0
     folder_tree = SourceFolder(name="root", files=[MagicMock()])
 
-    _run_export(workspace, user, source_folder=folder_tree)
+    _run_export(run, source_folder=folder_tree)
 
     assert len(folder_tree.files) == 1
 
 
-def test_export_truncates_files_when_limit_is_set_and_exceeded(
-    workspace, user, settings
-):
+def test_export_truncates_files_when_limit_is_set_and_exceeded(run, settings):
     """export() truncates the folder tree and marks the workspace as is_truncated."""
     settings.MIGRATION_FILE_LIMIT_PER_WORKSPACE = 1
     folder_tree = SourceFolder(name="root", files=[MagicMock(), MagicMock()])
 
-    _run_export(workspace, user, source_folder=folder_tree)
+    _run_export(run, source_folder=folder_tree)
 
-    assert workspace.is_truncated is True
+    assert run.is_truncated is True
     assert len(folder_tree.files) == 1
-    workspace.save.assert_called()
+    run.save.assert_any_call(update_fields=["is_truncated", "updated_at"])
 
 
 def test_export_does_not_flag_workspace_when_limit_is_set_but_not_exceeded(
-    workspace, user, settings
+    run, settings
 ):
     """export() does not mark the workspace as is_truncated when it's under the limit."""
     settings.MIGRATION_FILE_LIMIT_PER_WORKSPACE = 5
     folder_tree = SourceFolder(name="root", files=[MagicMock()])
 
-    _run_export(workspace, user, source_folder=folder_tree)
+    _run_export(run, source_folder=folder_tree)
 
-    assert workspace.is_truncated is False
+    assert run.is_truncated is False
 
 
-def test_export_builds_local_folder(workspace, user):
+def test_export_builds_local_folder(workspace, run):
     """export() calls FolderCreator.create_folder() with workspace, folder tree, and source backend."""
     folder_tree = SourceFolder(name="root")
-    source_backend, creator, _ = _run_export(workspace, user, source_folder=folder_tree)
+    source_backend, creator, _ = _run_export(run, source_folder=folder_tree)
     creator.create_folder.assert_called_once_with(
         workspace, folder_tree, source_backend
     )
 
 
-def test_export_calls_prepare_export(workspace, user):
+def test_export_calls_prepare_export(run):
     """export() calls source_backend.prepare_export() with the local folder path."""
-    source_backend, _, _ = _run_export(workspace, user)
-    source_backend.prepare_export.assert_called_once_with(workspace, "/tmp/ws-1")
+    source_backend, _, _ = _run_export(run)
+    source_backend.prepare_export.assert_called_once_with(run, "/tmp/ws-1")
 
 
-def test_export_persists_download_errors_on_workspace(workspace, user):
-    """export() persists FolderCreator.failed_files onto the workspace's download_errors."""
+def test_export_persists_download_errors_on_the_run(run):
+    """export() persists FolderCreator.failed_files onto the run's download_errors."""
     failed_files = [{"name": "broken.docx", "error": "403 Forbidden"}]
     with (
-        patch("core.models.Workspace.objects.get", return_value=workspace),
-        patch("core.models.User.objects.get", return_value=user),
+        patch("core.processing.tasks._get_run", return_value=run),
         patch("core.processing.tasks.SourceManager") as mock_sm,
         patch("core.processing.tasks.FolderCreator") as mock_fc,
-        patch("core.processing.tasks.DestinationRegistry") as mock_dr,
+        patch("core.processing.tasks.DestinationRegistry"),
     ):
         mock_sm.return_value.get_backend.return_value.get_workspace_structure.return_value = SourceFolder(
             name="root"
         )
         mock_fc.return_value.create_folder.return_value = "/tmp/ws-1"
         mock_fc.return_value.failed_files = failed_files
-        mock_dr.get_all.return_value = []
 
-        export({"workspace": {"id": "ws-1"}, "user": {"id": "user-1"}})  # pylint: disable=no-value-for-parameter
+        export(EXPORT_DATA)  # pylint: disable=no-value-for-parameter
 
-    assert workspace.download_errors == failed_files
-    workspace.save.assert_called()
+    assert run.download_errors == failed_files
+    run.save.assert_called()
 
 
-def test_export_keeps_earlier_download_errors_when_the_source_token_expires(
-    workspace, user
-):
+def test_export_keeps_earlier_download_errors_when_the_source_token_expires(run):
     """An expired source token stops the run with that error, so the user is
     asked to log in again, and keeps the files that failed before it."""
     files = [
@@ -196,11 +226,10 @@ def test_export_keeps_earlier_download_errors_when_the_source_token_expires(
         for i in range(3)
     ]
     with (
-        patch("core.models.Workspace.objects.get", return_value=workspace),
-        patch("core.models.User.objects.get", return_value=user),
+        patch("core.processing.tasks._get_run", return_value=run),
         patch("core.processing.tasks.SourceManager") as mock_sm,
         patch("core.processing.tasks.IntegrityTracker"),
-        patch("core.processing.tasks.DestinationRegistry") as mock_dr,
+        patch("core.processing.tasks.DestinationRegistry"),
     ):
         source_backend = mock_sm.return_value.get_backend.return_value
         source_backend.get_workspace_structure.return_value = SourceFolder(
@@ -210,70 +239,82 @@ def test_export_keeps_earlier_download_errors_when_the_source_token_expires(
             RuntimeError("504 Gateway Timeout"),
             ResanaTokenExpired("Resana offline token is no longer valid."),
         ]
-        mock_dr.get_all.return_value = []
 
         with pytest.raises(ResanaTokenExpired):
-            export({"workspace": {"id": "ws-1"}, "user": {"id": "user-1"}})  # pylint: disable=no-value-for-parameter
+            export(EXPORT_DATA)  # pylint: disable=no-value-for-parameter
 
     assert source_backend.download_file.call_count == 2
-    assert [error["name"] for error in workspace.download_errors] == [
+    assert [error["name"] for error in run.download_errors] == [
         "doc0.pdf",
         "doc1.pdf",
     ]
 
 
-def test_export_resets_previous_run_errors_before_starting(workspace, user):
-    """export() clears the errors of a previous run before the source is called."""
+def test_export_marks_the_run_processing_before_starting(run):
+    """export() sets the run PROCESSING before the source is called."""
     source_backend = MagicMock()
 
-    def check_reset(_workspace):
-        workspace.reset_migration_errors.assert_called_once_with()
+    def check_processing(_run):
+        run.set_status.assert_called_once_with(MigrationRun.Status.PROCESSING)
         raise RuntimeError("stop")
 
-    source_backend.begin_export.side_effect = check_reset
+    source_backend.begin_export.side_effect = check_processing
     with (
-        patch("core.models.Workspace.objects.get", return_value=workspace),
-        patch("core.models.User.objects.get", return_value=user),
+        patch("core.processing.tasks._get_run", return_value=run),
         patch("core.processing.tasks.SourceManager") as mock_sm,
         pytest.raises(RuntimeError, match="stop"),
     ):
         mock_sm.return_value.get_backend.return_value = source_backend
-        export({"workspace": {"id": "ws-1"}, "user": {"id": "user-1"}})  # pylint: disable=no-value-for-parameter
+        export(EXPORT_DATA)  # pylint: disable=no-value-for-parameter
 
 
-def test_export_clears_previous_run_rejected_files_before_starting(workspace, user):
+def test_export_clears_previous_run_rejected_files_before_starting(
+    run, clear_previous_runs
+):
     """export() deletes the rejected files zips of a previous run before the source
     is called."""
     source_backend = MagicMock()
 
-    with patch("core.processing.tasks.RejectedFilesArchive") as archive_cls:
+    def check_clear(_run):
+        clear_previous_runs.assert_called_once_with(run)
+        raise RuntimeError("stop")
 
-        def check_clear(_workspace):
-            archive_cls.clear.assert_called_once_with(workspace)
-            raise RuntimeError("stop")
-
-        source_backend.begin_export.side_effect = check_clear
-        with (
-            patch("core.models.Workspace.objects.get", return_value=workspace),
-            patch("core.models.User.objects.get", return_value=user),
-            patch("core.processing.tasks.SourceManager") as mock_sm,
-            pytest.raises(RuntimeError, match="stop"),
-        ):
-            mock_sm.return_value.get_backend.return_value = source_backend
-            export({"workspace": {"id": "ws-1"}, "user": {"id": "user-1"}})  # pylint: disable=no-value-for-parameter
+    source_backend.begin_export.side_effect = check_clear
+    with (
+        patch("core.processing.tasks._get_run", return_value=run),
+        patch("core.processing.tasks.SourceManager") as mock_sm,
+        pytest.raises(RuntimeError, match="stop"),
+    ):
+        mock_sm.return_value.get_backend.return_value = source_backend
+        export(EXPORT_DATA)  # pylint: disable=no-value-for-parameter
 
 
-def test_export_does_not_save_download_errors_when_all_files_succeed(
-    workspace, user, settings
-):
+def test_export_resets_the_errors_of_an_earlier_attempt_before_starting(run):
+    """A retried run does not report the file errors of its failed attempt."""
+    source_backend = MagicMock()
+
+    def check_reset(_run):
+        run.reset_errors.assert_called_once_with()
+        raise RuntimeError("stop")
+
+    source_backend.begin_export.side_effect = check_reset
+    with (
+        patch("core.processing.tasks._get_run", return_value=run),
+        patch("core.processing.tasks.SourceManager") as mock_sm,
+        pytest.raises(RuntimeError, match="stop"),
+    ):
+        mock_sm.return_value.get_backend.return_value = source_backend
+        export(EXPORT_DATA)  # pylint: disable=no-value-for-parameter
+
+
+def test_export_does_not_save_download_errors_when_all_files_succeed(run, settings):
     """export() does not touch/save download_errors when no file failed."""
     settings.MIGRATION_FILE_LIMIT_PER_WORKSPACE = 0
     with (
-        patch("core.models.Workspace.objects.get", return_value=workspace),
-        patch("core.models.User.objects.get", return_value=user),
+        patch("core.processing.tasks._get_run", return_value=run),
         patch("core.processing.tasks.SourceManager") as mock_sm,
         patch("core.processing.tasks.FolderCreator") as mock_fc,
-        patch("core.processing.tasks.DestinationRegistry") as mock_dr,
+        patch("core.processing.tasks.DestinationRegistry"),
     ):
         mock_sm.return_value.get_backend.return_value.get_workspace_structure.return_value = SourceFolder(
             name="root"
@@ -282,23 +323,21 @@ def test_export_does_not_save_download_errors_when_all_files_succeed(
         mock_fc.return_value.failed_files = []
         mock_fc.return_value.files_count = 1
         mock_fc.return_value.files_success = 1
-        mock_dr.get_all.return_value = []
 
-        export({"workspace": {"id": "ws-1"}, "user": {"id": "user-1"}})  # pylint: disable=no-value-for-parameter
+        export(EXPORT_DATA)  # pylint: disable=no-value-for-parameter
 
-    workspace.save.assert_not_called()
+    run.save.assert_not_called()
 
 
-def test_export_saves_download_errors_with_update_fields(workspace, user, settings):
+def test_export_saves_download_errors_with_update_fields(run, settings):
     """export() saves download_errors with update_fields=["download_errors"] only."""
     settings.MIGRATION_FILE_LIMIT_PER_WORKSPACE = 0
     failed_files = [{"name": "broken.docx", "error": "403 Forbidden"}]
     with (
-        patch("core.models.Workspace.objects.get", return_value=workspace),
-        patch("core.models.User.objects.get", return_value=user),
+        patch("core.processing.tasks._get_run", return_value=run),
         patch("core.processing.tasks.SourceManager") as mock_sm,
         patch("core.processing.tasks.FolderCreator") as mock_fc,
-        patch("core.processing.tasks.DestinationRegistry") as mock_dr,
+        patch("core.processing.tasks.DestinationRegistry"),
     ):
         mock_sm.return_value.get_backend.return_value.get_workspace_structure.return_value = SourceFolder(
             name="root"
@@ -307,14 +346,13 @@ def test_export_saves_download_errors_with_update_fields(workspace, user, settin
         mock_fc.return_value.failed_files = failed_files
         mock_fc.return_value.files_count = 2
         mock_fc.return_value.files_success = 1
-        mock_dr.get_all.return_value = []
 
-        export({"workspace": {"id": "ws-1"}, "user": {"id": "user-1"}})  # pylint: disable=no-value-for-parameter
+        export(EXPORT_DATA)  # pylint: disable=no-value-for-parameter
 
-    workspace.save.assert_called_once_with(update_fields=["download_errors"])
+    run.save.assert_called_once_with(update_fields=["download_errors", "updated_at"])
 
 
-def test_export_fails_when_all_downloads_fail(workspace, user):
+def test_export_fails_when_all_downloads_fail(run):
     """export() raises instead of returning True when every download failed,
     and no destination export runs."""
     failed_files = [
@@ -325,8 +363,7 @@ def test_export_fails_when_all_downloads_fail(workspace, user):
     dest_backend.name = "archive"
 
     with (
-        patch("core.models.Workspace.objects.get", return_value=workspace),
-        patch("core.models.User.objects.get", return_value=user),
+        patch("core.processing.tasks._get_run", return_value=run),
         patch("core.processing.tasks.SourceManager") as mock_sm,
         patch("core.processing.tasks.FolderCreator") as mock_fc,
         patch("core.processing.tasks.DestinationRegistry") as mock_dr,
@@ -338,47 +375,23 @@ def test_export_fails_when_all_downloads_fail(workspace, user):
         mock_fc.return_value.failed_files = failed_files
         mock_fc.return_value.files_count = 2
         mock_fc.return_value.files_success = 0
-        mock_dr.get_all.return_value = [dest_backend]
+        mock_dr.get.return_value = dest_backend
 
         with pytest.raises(RuntimeError):
-            export({"workspace": {"id": "ws-1"}, "user": {"id": "user-1"}})  # pylint: disable=no-value-for-parameter
+            export(EXPORT_DATA)  # pylint: disable=no-value-for-parameter
 
     dest_backend.export.assert_not_called()
 
 
-def test_export_calls_each_pending_destination(workspace, user):
-    """export() calls export() on each destination backend whose status is PENDING."""
-    workspace.get_destination_status.return_value = Workspace.Status.PENDING
+def test_export_calls_the_destination_of_the_run(run):
+    """export() exports to the destination of the run only."""
+    dest_drive = MagicMock()
+    dest_drive.name = "drive"
 
-    dest_archive = MagicMock()
-    dest_archive.name = "archive"
-    dest_resana = MagicMock()
-    dest_resana.name = "resana"
+    _, _, mock_dest_registry = _run_export(run, dest_backend=dest_drive)
 
-    _run_export(workspace, user, dest_backends=[dest_archive, dest_resana])
-
-    dest_archive.export.assert_called_once_with(workspace, user, "/tmp/ws-1")
-    dest_resana.export.assert_called_once_with(workspace, user, "/tmp/ws-1")
-
-
-def test_export_skips_non_pending_destinations(workspace, user):
-    """export() skips destinations whose status is not PENDING."""
-    dest_archive = MagicMock()
-    dest_archive.name = "archive"
-    dest_resana = MagicMock()
-    dest_resana.name = "resana"
-
-    def get_status(name):
-        if name == "archive":
-            return Workspace.Status.SUCCESS
-        return Workspace.Status.PENDING
-
-    workspace.get_destination_status.side_effect = get_status
-
-    _run_export(workspace, user, dest_backends=[dest_archive, dest_resana])
-
-    dest_archive.export.assert_not_called()
-    dest_resana.export.assert_called_once()
+    mock_dest_registry.get.assert_called_once_with("drive")
+    dest_drive.export.assert_called_once_with(run, "/tmp/ws-1")
 
 
 # ---------------------------------------------------------------------------
@@ -392,12 +405,11 @@ def mock_tracker_cls():
         yield tracker_cls
 
 
-def _run_export_with_tracker(workspace, user, dest_backends, setup_creator=None):
+def _run_export_with_tracker(run, dest_backend, setup_creator=None):
     """Run export() with standard mocks; return (creator, source folder)."""
     folder = SourceFolder(name="root")
     with (
-        patch("core.models.Workspace.objects.get", return_value=workspace),
-        patch("core.models.User.objects.get", return_value=user),
+        patch("core.processing.tasks._get_run", return_value=run),
         patch("core.processing.tasks.SourceManager") as mock_sm,
         patch("core.processing.tasks.FolderCreator") as mock_fc,
         patch("core.processing.tasks.DestinationRegistry") as mock_dr,
@@ -408,9 +420,9 @@ def _run_export_with_tracker(workspace, user, dest_backends, setup_creator=None)
         creator.failed_files = []
         if setup_creator:
             setup_creator(creator)
-        mock_dr.get_all.return_value = dest_backends
+        mock_dr.get.return_value = dest_backend
 
-        export({"workspace": {"id": "ws-1"}, "user": {"id": "user-1"}})  # pylint: disable=no-value-for-parameter
+        export(EXPORT_DATA)  # pylint: disable=no-value-for-parameter
     return creator, folder
 
 
@@ -420,18 +432,12 @@ def _destination(name):
     return destination
 
 
-def test_export_feeds_integrity_tracker_and_saves_it(workspace, user, mock_tracker_cls):
-    """export() gives the tracker the kept files, the retrieval and the pending
-    destinations, then saves the report of a successful run."""
-    dest_archive = _destination("archive")
+def test_export_feeds_integrity_tracker_and_saves_it(workspace, run, mock_tracker_cls):
+    """export() gives the tracker the kept files, the retrieval and the
+    destination, then saves the report of a successful run."""
     dest_drive = _destination("drive")
-    workspace.get_destination_status.side_effect = lambda name: (
-        Workspace.Status.SUCCESS if name == "archive" else Workspace.Status.PENDING
-    )
 
-    creator, folder = _run_export_with_tracker(
-        workspace, user, [dest_archive, dest_drive]
-    )
+    creator, folder = _run_export_with_tracker(run, dest_drive)
 
     mock_tracker_cls.assert_called_once_with(workspace, folder)
     tracker = mock_tracker_cls.return_value
@@ -443,24 +449,20 @@ def test_export_feeds_integrity_tracker_and_saves_it(workspace, user, mock_track
     tracker.save.assert_called_once_with(ANY, run_failed=False)
 
 
-def test_export_saves_integrity_report_when_a_destination_fails(
-    workspace, user, mock_tracker_cls
-):
+def test_export_saves_integrity_report_when_a_destination_fails(run, mock_tracker_cls):
     """A failing destination is still checked and the original error propagates."""
     dest_drive = _destination("drive")
     dest_drive.export.side_effect = RuntimeError("Drive down")
 
     with pytest.raises(RuntimeError, match="Drive down"):
-        _run_export_with_tracker(workspace, user, [dest_drive])
+        _run_export_with_tracker(run, dest_drive)
 
     tracker = mock_tracker_cls.return_value
     tracker.add_exported_destination.assert_called_once_with(dest_drive)
     tracker.save.assert_called_once_with(ANY, run_failed=True)
 
 
-def test_export_saves_integrity_report_when_all_downloads_fail(
-    workspace, user, mock_tracker_cls
-):
+def test_export_saves_integrity_report_when_all_downloads_fail(run, mock_tracker_cls):
     """The report is also saved when the run stops during retrieval."""
 
     def all_downloads_failed(creator):
@@ -469,7 +471,7 @@ def test_export_saves_integrity_report_when_all_downloads_fail(
         creator.files_success = 0
 
     with pytest.raises(RuntimeError, match="failed to download"):
-        _run_export_with_tracker(workspace, user, [], all_downloads_failed)
+        _run_export_with_tracker(run, _destination("drive"), all_downloads_failed)
 
     mock_tracker_cls.return_value.save.assert_called_once_with(ANY, run_failed=True)
 
@@ -479,15 +481,14 @@ def test_export_saves_integrity_report_when_all_downloads_fail(
 # ---------------------------------------------------------------------------
 
 
-def test_export_calls_begin_export_before_get_workspace_structure(workspace, user):
+def test_export_calls_begin_export_before_get_workspace_structure(run):
     """begin_export() must run before any file is read from the source."""
     calls = []
     with (
-        patch("core.models.Workspace.objects.get", return_value=workspace),
-        patch("core.models.User.objects.get", return_value=user),
+        patch("core.processing.tasks._get_run", return_value=run),
         patch("core.processing.tasks.SourceManager") as mock_sm,
         patch("core.processing.tasks.FolderCreator") as mock_fc,
-        patch("core.processing.tasks.DestinationRegistry") as mock_dr,
+        patch("core.processing.tasks.DestinationRegistry"),
     ):
 
         def get_workspace_structure(_ws):
@@ -498,26 +499,22 @@ def test_export_calls_begin_export_before_get_workspace_structure(workspace, use
         source_backend.begin_export.side_effect = lambda ws: calls.append("begin")
         source_backend.get_workspace_structure.side_effect = get_workspace_structure
         mock_fc.return_value.create_folder.return_value = "/tmp/ws-1"
-        mock_dr.get_all.return_value = []
 
-        export({"workspace": {"id": "ws-1"}, "user": {"id": "user-1"}})  # pylint: disable=no-value-for-parameter
+        export(EXPORT_DATA)  # pylint: disable=no-value-for-parameter
 
     assert calls == ["begin", "structure"]
 
 
-def test_export_calls_finalize_export_after_destinations(workspace, user):
+def test_export_calls_finalize_export_after_destinations(run):
     """finalize_export() must run after every destination has been processed."""
-    source_backend, _, _ = _run_export(workspace, user)
-    source_backend.finalize_export.assert_called_once_with(workspace)
+    source_backend, _, _ = _run_export(run)
+    source_backend.finalize_export.assert_called_once_with(run)
 
 
-def test_export_calls_finalize_export_even_when_get_workspace_structure_raises(
-    workspace, user
-):
+def test_export_calls_finalize_export_even_when_get_workspace_structure_raises(run):
     """finalize_export() must still run if the migration body raises partway through."""
     with (
-        patch("core.models.Workspace.objects.get", return_value=workspace),
-        patch("core.models.User.objects.get", return_value=user),
+        patch("core.processing.tasks._get_run", return_value=run),
         patch("core.processing.tasks.SourceManager") as mock_sm,
         patch("core.processing.tasks.FolderCreator"),
         patch("core.processing.tasks.DestinationRegistry"),
@@ -526,16 +523,15 @@ def test_export_calls_finalize_export_even_when_get_workspace_structure_raises(
         source_backend.get_workspace_structure.side_effect = RuntimeError("boom")
 
         with pytest.raises(RuntimeError, match="boom"):
-            export({"workspace": {"id": "ws-1"}, "user": {"id": "user-1"}})  # pylint: disable=no-value-for-parameter
+            export(EXPORT_DATA)  # pylint: disable=no-value-for-parameter
 
-    source_backend.finalize_export.assert_called_once_with(workspace)
+    source_backend.finalize_export.assert_called_once_with(run)
 
 
-def test_export_calls_finalize_export_even_when_begin_export_raises(workspace, user):
+def test_export_calls_finalize_export_even_when_begin_export_raises(run):
     """A partial begin_export() (e.g. locked, then a grant fails) must still be reversed."""
     with (
-        patch("core.models.Workspace.objects.get", return_value=workspace),
-        patch("core.models.User.objects.get", return_value=user),
+        patch("core.processing.tasks._get_run", return_value=run),
         patch("core.processing.tasks.SourceManager") as mock_sm,
         patch("core.processing.tasks.FolderCreator"),
         patch("core.processing.tasks.DestinationRegistry"),
@@ -544,16 +540,16 @@ def test_export_calls_finalize_export_even_when_begin_export_raises(workspace, u
         source_backend.begin_export.side_effect = RuntimeError("grant failed")
 
         with pytest.raises(RuntimeError, match="grant failed"):
-            export({"workspace": {"id": "ws-1"}, "user": {"id": "user-1"}})  # pylint: disable=no-value-for-parameter
+            export(EXPORT_DATA)  # pylint: disable=no-value-for-parameter
 
     source_backend.get_workspace_structure.assert_not_called()
-    source_backend.finalize_export.assert_called_once_with(workspace)
+    source_backend.finalize_export.assert_called_once_with(run)
 
 
-def test_export_calls_begin_export_with_workspace(workspace, user):
-    """begin_export() receives the workspace being migrated."""
-    source_backend, _, _ = _run_export(workspace, user)
-    source_backend.begin_export.assert_called_once_with(workspace)
+def test_export_calls_begin_export_with_the_run(run):
+    """begin_export() receives the run being migrated."""
+    source_backend, _, _ = _run_export(run)
+    source_backend.begin_export.assert_called_once_with(run)
 
 
 # ---------------------------------------------------------------------------
@@ -653,125 +649,138 @@ def test_create_task_result_on_publish_skips_when_no_task_key():
 
 
 # ---------------------------------------------------------------------------
-# task_success signal handler
+# task_success / task_failure signal handlers
 # ---------------------------------------------------------------------------
 
 
-def test_task_success_handler_saves_workspace_and_cleans_up():
-    """task_success() saves the workspace and calls cleanup_workspace_dir."""
-    mock_sender = MagicMock()
-    mock_sender.request.id = "task-id-1"
+def _finished_task(run, task_id="task-id-1"):
+    """Sender and ExtraTaskInfo of the finished export task of run."""
+    sender = MagicMock()
+    sender.request.id = task_id
+    task_result = MagicMock(spec=TaskResult)
+    task_result.date_created = timezone.now()
+    extra_task = MagicMock(spec=ExtraTaskInfo)
+    extra_task.task_result = task_result
+    extra_task.workspace = run.workspace
+    extra_task.migration_run = run
+    extra_task.integrity_report = {}
+    return sender, extra_task
 
-    mock_task_result = MagicMock(spec=TaskResult)
-    mock_extra_task = MagicMock(spec=ExtraTaskInfo)
-    mock_workspace = MagicMock(spec=Workspace)
-    mock_extra_task.workspace = mock_workspace
+
+def _patch_lookups(extra_task):
+    """Make the handlers find extra_task, without the database."""
+    task_result_patch = patch("core.processing.tasks.TaskResult")
+    extra_task_patch = patch("core.processing.tasks.ExtraTaskInfo")
+
+    class _Lookups:
+        def __enter__(self):
+            mock_tr_cls = task_result_patch.__enter__()
+            mock_et_cls = extra_task_patch.__enter__()
+            mock_tr_cls.objects.filter.return_value.first.return_value = (
+                extra_task.task_result
+            )
+            mock_et_cls.objects.select_related.return_value.filter.return_value.first.return_value = extra_task
+            return self
+
+        def __exit__(self, *exc_info):
+            extra_task_patch.__exit__(*exc_info)
+            task_result_patch.__exit__(*exc_info)
+
+    return _Lookups()
+
+
+def test_task_success_handler_cleans_up(run):
+    """task_success() deletes the local folder; the destination set the status."""
+    sender, extra_task = _finished_task(run)
 
     with (
-        patch("core.processing.tasks.TaskResult") as mock_tr_cls,
-        patch("core.processing.tasks.ExtraTaskInfo") as mock_et_cls,
+        _patch_lookups(extra_task),
+        patch("core.processing.tasks.cleanup_workspace_dir") as mock_cleanup,
+        patch("core.processing.tasks.posthog_capture"),
+        patch("core.processing.tasks.workspaces_counts", return_value={}),
+    ):
+        task_success_handler(sender=sender)
+
+    mock_cleanup.assert_called_once_with(run.workspace)
+    run.set_status.assert_not_called()
+
+
+def test_task_success_handler_skips_tasks_without_run(run):
+    """A task with no run, e.g. not an export, is left alone."""
+    sender, extra_task = _finished_task(run)
+    extra_task.migration_run = None
+
+    with (
+        _patch_lookups(extra_task),
         patch("core.processing.tasks.cleanup_workspace_dir") as mock_cleanup,
     ):
-        mock_tr_cls.objects.filter.return_value.first.return_value = mock_task_result
-        mock_et_cls.objects.filter.return_value.first.return_value = mock_extra_task
+        task_success_handler(sender=sender)
 
-        task_success_handler(sender=mock_sender)
-
-    mock_workspace.save.assert_called_once()
-    mock_cleanup.assert_called_once_with(mock_workspace)
+    mock_cleanup.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
-# task_failure signal handler
-# ---------------------------------------------------------------------------
-
-
-def test_task_failure_handler_sets_pending_statuses_to_failure():
-    """task_failure() sets PENDING destination statuses to FAILURE."""
-    mock_sender = MagicMock()
-    mock_sender.request.id = "task-id-2"
-
-    mock_task_result = MagicMock(spec=TaskResult)
-    mock_extra_task = MagicMock(spec=ExtraTaskInfo)
-    mock_workspace = MagicMock(spec=Workspace)
-    mock_workspace.destination_statuses = {
-        "archive": Workspace.Status.PENDING,
-        "resana": Workspace.Status.SUCCESS,
-    }
-    mock_extra_task.workspace = mock_workspace
+@pytest.mark.parametrize(
+    "status", [MigrationRun.Status.PENDING, MigrationRun.Status.PROCESSING]
+)
+def test_task_failure_handler_sets_the_run_in_progress_to_failure(run, status):
+    """task_failure() sets the run still in progress to FAILURE."""
+    run.status = status
+    sender, extra_task = _finished_task(run)
 
     with (
-        patch("core.processing.tasks.TaskResult") as mock_tr_cls,
-        patch("core.processing.tasks.ExtraTaskInfo") as mock_et_cls,
+        _patch_lookups(extra_task),
         patch("core.processing.tasks.cleanup_workspace_dir"),
         patch("core.processing.tasks.MailsManager"),
+        patch("core.processing.tasks.posthog_capture"),
+        patch("core.processing.tasks.workspaces_counts", return_value={}),
     ):
-        mock_tr_cls.objects.filter.return_value.first.return_value = mock_task_result
-        mock_et_cls.objects.filter.return_value.first.return_value = mock_extra_task
+        task_failure_handler(sender=sender)
 
-        task_failure_handler(sender=mock_sender)
-
-    mock_workspace.set_destination_status.assert_called_once_with(
-        "archive", Workspace.Status.FAILURE
-    )
-    mock_workspace.save.assert_called_once()
+    run.refresh_from_db.assert_called_once_with()
+    run.set_status.assert_called_once_with(MigrationRun.Status.FAILURE)
 
 
-def test_task_failure_handler_sends_fail_mail():
-    """task_failure() sends a failure notification email."""
-    mock_sender = MagicMock()
-    mock_sender.request.id = "task-id-3"
-
-    mock_task_result = MagicMock(spec=TaskResult)
-    mock_extra_task = MagicMock(spec=ExtraTaskInfo)
-    mock_workspace = MagicMock(spec=Workspace)
-    mock_workspace.destination_statuses = {}
-    mock_extra_task.workspace = mock_workspace
+def test_task_failure_handler_keeps_a_finished_run(run):
+    """A run the destination already finished keeps its status."""
+    run.status = MigrationRun.Status.SUCCESS
+    sender, extra_task = _finished_task(run)
 
     with (
-        patch("core.processing.tasks.TaskResult") as mock_tr_cls,
-        patch("core.processing.tasks.ExtraTaskInfo") as mock_et_cls,
+        _patch_lookups(extra_task),
         patch("core.processing.tasks.cleanup_workspace_dir"),
-        patch("core.processing.tasks.MailsManager") as mock_mails_cls,
+        patch("core.processing.tasks.MailsManager"),
+        patch("core.processing.tasks.posthog_capture"),
+        patch("core.processing.tasks.workspaces_counts", return_value={}),
     ):
-        mock_tr_cls.objects.filter.return_value.first.return_value = mock_task_result
-        mock_et_cls.objects.filter.return_value.first.return_value = mock_extra_task
+        task_failure_handler(sender=sender)
 
-        task_failure_handler(sender=mock_sender)
-
-    mock_mails_cls.return_value.send_fail_mail.assert_called_once_with(
-        mock_extra_task.user, mock_workspace, source_token_expired=False
-    )
+    run.set_status.assert_not_called()
 
 
-def test_task_failure_handler_asks_to_log_in_again_on_expired_source_token():
-    """A run that failed on an expired source token tells the user to log in
-    to the source again before relaunching."""
-    mock_sender = MagicMock()
-    mock_sender.request.id = "task-id-4"
-    mock_extra_task = MagicMock(spec=ExtraTaskInfo)
-    mock_workspace = MagicMock(spec=Workspace)
-    mock_workspace.destination_statuses = {}
-    mock_extra_task.workspace = mock_workspace
+@pytest.mark.parametrize(
+    "exception, source_token_expired",
+    [
+        (RuntimeError("boom"), False),
+        (ResanaTokenExpired("Resana offline token is no longer valid."), True),
+    ],
+)
+def test_task_failure_handler_sends_fail_mail(run, exception, source_token_expired):
+    """task_failure() sends a failure email, asking to log in to the source
+    again when its token expired."""
+    run.status = MigrationRun.Status.PROCESSING
+    sender, extra_task = _finished_task(run)
 
     with (
-        patch("core.processing.tasks.TaskResult") as mock_tr_cls,
-        patch("core.processing.tasks.ExtraTaskInfo") as mock_et_cls,
+        _patch_lookups(extra_task),
         patch("core.processing.tasks.cleanup_workspace_dir"),
         patch("core.processing.tasks.MailsManager") as mock_mails_cls,
+        patch("core.processing.tasks.posthog_capture"),
+        patch("core.processing.tasks.workspaces_counts", return_value={}),
     ):
-        mock_tr_cls.objects.filter.return_value.first.return_value = MagicMock(
-            spec=TaskResult
-        )
-        mock_et_cls.objects.filter.return_value.first.return_value = mock_extra_task
-
-        task_failure_handler(
-            sender=mock_sender,
-            exception=ResanaTokenExpired("Resana offline token is no longer valid."),
-        )
+        task_failure_handler(sender=sender, exception=exception)
 
     mock_mails_cls.return_value.send_fail_mail.assert_called_once_with(
-        mock_extra_task.user, mock_workspace, source_token_expired=True
+        extra_task.user, run, source_token_expired=source_token_expired
     )
 
 
@@ -784,23 +793,16 @@ def test_task_failure_handler_asks_to_log_in_again_on_expired_source_token():
     "handler,status",
     [(task_success_handler, "success"), (task_failure_handler, "failure")],
 )
-def test_task_handlers_capture_migration_finished(handler, status):
+def test_task_handlers_capture_migration_finished(run, handler, status):
     """Both end-of-task handlers emit migration_finished with the final status."""
-    mock_sender = MagicMock()
-    mock_sender.request.id = "task-id-4"
-
-    mock_task_result = MagicMock(spec=TaskResult)
-    mock_task_result.date_created = timezone.now() - timedelta(seconds=42)
-    mock_extra_task = MagicMock(spec=ExtraTaskInfo)
-    mock_extra_task.task_result = mock_task_result
-    mock_workspace = MagicMock(spec=Workspace)
-    mock_workspace.destination_statuses = {}
-    mock_workspace.is_truncated = True
-    mock_workspace.download_errors = [{"name": "a"}, {"name": "b"}]
-    mock_workspace.upload_errors = [{"path": "c"}]
-    mock_extra_task.workspace = mock_workspace
-    mock_extra_task.has_integrity_check_passed = False
-    mock_extra_task.integrity_report = {
+    run.status = MigrationRun.Status.PROCESSING
+    run.is_truncated = True
+    run.download_errors = [{"name": "a"}, {"name": "b"}]
+    run.upload_errors = [{"path": "c"}]
+    sender, extra_task = _finished_task(run, "task-id-4")
+    extra_task.task_result.date_created = timezone.now() - timedelta(seconds=42)
+    extra_task.has_integrity_check_passed = False
+    extra_task.integrity_report = {
         "summary": {
             "source_files_count": 7,
             "migrated_files_count": 5,
@@ -809,8 +811,7 @@ def test_task_handlers_capture_migration_finished(handler, status):
     }
 
     with (
-        patch("core.processing.tasks.TaskResult") as mock_tr_cls,
-        patch("core.processing.tasks.ExtraTaskInfo") as mock_et_cls,
+        _patch_lookups(extra_task),
         patch("core.processing.tasks.cleanup_workspace_dir"),
         patch("core.processing.tasks.MailsManager"),
         patch("core.processing.tasks.workspaces_counts", return_value={"c": 1}),
@@ -820,16 +821,13 @@ def test_task_handlers_capture_migration_finished(handler, status):
         ),
         patch("core.processing.tasks.posthog_capture") as capture,
     ):
-        mock_tr_cls.objects.filter.return_value.first.return_value = mock_task_result
-        mock_et_cls.objects.filter.return_value.first.return_value = mock_extra_task
-
-        handler(sender=mock_sender)
+        handler(sender=sender)
 
     capture.assert_called_once()
     event, user, properties = capture.call_args.args
     assert event == "migration_finished"
-    assert user is mock_extra_task.user
-    assert capture.call_args.kwargs == {"workspace": mock_workspace}
+    assert user is extra_task.user
+    assert capture.call_args.kwargs == {"run": run}
     assert properties["status"] == status
     assert properties["is_truncated"] is True
     assert properties["download_errors_count"] == 2
@@ -844,30 +842,17 @@ def test_task_handlers_capture_migration_finished(handler, status):
     assert properties["workspace_size_bytes"] == 3
 
 
-def test_migration_finished_file_counts_are_none_without_integrity_report():
+def test_migration_finished_file_counts_are_none_without_integrity_report(run):
     """Without integrity check, the file counts are sent as None."""
-    mock_sender = MagicMock()
-    mock_sender.request.id = "task-id-5"
-    mock_task_result = MagicMock(spec=TaskResult)
-    mock_task_result.date_created = timezone.now()
-    mock_extra_task = MagicMock(spec=ExtraTaskInfo)
-    mock_extra_task.task_result = mock_task_result
-    mock_extra_task.integrity_report = {}
-    mock_workspace = MagicMock(spec=Workspace)
-    mock_workspace.download_errors = []
-    mock_extra_task.workspace = mock_workspace
+    sender, extra_task = _finished_task(run, "task-id-5")
 
     with (
-        patch("core.processing.tasks.TaskResult") as mock_tr_cls,
-        patch("core.processing.tasks.ExtraTaskInfo") as mock_et_cls,
+        _patch_lookups(extra_task),
         patch("core.processing.tasks.cleanup_workspace_dir"),
         patch("core.processing.tasks.workspaces_counts", return_value={}),
         patch("core.processing.tasks.posthog_capture") as capture,
     ):
-        mock_tr_cls.objects.filter.return_value.first.return_value = mock_task_result
-        mock_et_cls.objects.filter.return_value.first.return_value = mock_extra_task
-
-        task_success_handler(sender=mock_sender)
+        task_success_handler(sender=sender)
 
     properties = capture.call_args.args[2]
     assert properties["migrated_files_count"] is None
@@ -875,44 +860,32 @@ def test_migration_finished_file_counts_are_none_without_integrity_report():
     assert properties["analysis_unfinished_count"] is None
 
 
-def test_migration_finished_counts_zero_unfinished_analyses_in_a_report():
+def test_migration_finished_counts_zero_unfinished_analyses_in_a_report(run):
     """A report without file under analysis sends 0, not None."""
-    mock_sender = MagicMock()
-    mock_sender.request.id = "task-id-6"
-    mock_task_result = MagicMock(spec=TaskResult)
-    mock_task_result.date_created = timezone.now()
-    mock_extra_task = MagicMock(spec=ExtraTaskInfo)
-    mock_extra_task.task_result = mock_task_result
-    mock_extra_task.integrity_report = {
+    sender, extra_task = _finished_task(run, "task-id-6")
+    extra_task.integrity_report = {
         "summary": {
             "source_files_count": 1,
             "migrated_files_count": 1,
             "stages": {"ok": 1},
         }
     }
-    mock_workspace = MagicMock(spec=Workspace)
-    mock_workspace.download_errors = []
-    mock_extra_task.workspace = mock_workspace
 
     with (
-        patch("core.processing.tasks.TaskResult") as mock_tr_cls,
-        patch("core.processing.tasks.ExtraTaskInfo") as mock_et_cls,
+        _patch_lookups(extra_task),
         patch("core.processing.tasks.cleanup_workspace_dir"),
         patch("core.processing.tasks.workspaces_counts", return_value={}),
         patch("core.processing.tasks.posthog_capture") as capture,
     ):
-        mock_tr_cls.objects.filter.return_value.first.return_value = mock_task_result
-        mock_et_cls.objects.filter.return_value.first.return_value = mock_extra_task
-
-        task_success_handler(sender=mock_sender)
+        task_success_handler(sender=sender)
 
     assert capture.call_args.args[2]["analysis_unfinished_count"] == 0
 
 
-def test_export_logs_with_the_workspace(workspace, user, console_logs):
+def test_export_logs_with_the_workspace(run, console_logs):
     """The logs of a migration should tell its workspace."""
     with patch("core.processing.tasks.log_token_status"):
-        _run_export(workspace, user)
+        _run_export(run)
 
     task_logs = [
         log for log in console_logs if log["logger"] == "core.processing.tasks"
@@ -922,34 +895,36 @@ def test_export_logs_with_the_workspace(workspace, user, console_logs):
         "level": "info",
         "logger": "core.processing.tasks",
         "workspace_id": "ws-1",
+        "migration_run_id": "run-1",
     }
     assert task_logs[-1] == {
         "event": "Task done",
         "level": "info",
         "logger": "core.processing.tasks",
         "workspace_id": "ws-1",
+        "migration_run_id": "run-1",
     }
 
 
-def test_export_logs_token_status_before_migrating(workspace, user):
+def test_export_logs_token_status_before_migrating(workspace, user, run):
     """The tokens of the services the workspace relies on are logged at task start."""
     workspace.source_type = "resana"
 
     with patch("core.processing.tasks.log_token_status") as mock_log:
-        _run_export(workspace, user)
+        _run_export(run)
 
     mock_log.assert_called_once_with(
         ANY, "Before migrating workspace ws-1", user, resana=True, drive=True
     )
 
 
-def test_export_logs_token_status_only_for_used_services(workspace, user):
+def test_export_logs_token_status_only_for_used_services(workspace, user, run):
     """No token is flagged for a source or destination the workspace doesn't use."""
     workspace.source_type = "osmose"
-    workspace.get_destination_status.return_value = Workspace.Status.NONE
+    run.destination = "archive"
 
     with patch("core.processing.tasks.log_token_status") as mock_log:
-        _run_export(workspace, user)
+        _run_export(run)
 
     mock_log.assert_called_once_with(
         ANY, "Before migrating workspace ws-1", user, resana=False, drive=False

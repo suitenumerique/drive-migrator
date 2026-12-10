@@ -15,6 +15,7 @@ from django.http import (
     StreamingHttpResponse,
 )
 from django.urls import path, reverse
+from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 from django.utils.translation import gettext_lazy as _
 
@@ -28,7 +29,7 @@ from core.processing.integrity import REPORT_COLUMNS, Stage, rows_by_severity
 from core.sources.resana.token_manager import ResanaTokenManager
 
 from . import models
-from .models import ExtraTaskInfo, Workspace
+from .models import ExtraTaskInfo, MigrationRun, Workspace
 
 
 @admin.register(models.User)
@@ -363,16 +364,24 @@ class WorkspaceAdmin(admin.ModelAdmin):
 
     def response_change(self, request, obj):
         if "_retry-failed" in request.POST:
-            if obj.status != Workspace.Status.FAILURE:
+            failed = obj.current_migration_run()
+            if (
+                obj.run_status != Workspace.Status.FAILURE
+                # Copied from before MigrationRun: nothing says where to retry.
+                or not failed.destination
+            ):
                 messages.error(request, "Can only retry failed workspaces.")
                 return HttpResponseRedirect(".")
 
-            for dest_name, status in obj.destination_statuses.items():
-                if status == Workspace.Status.FAILURE:
-                    obj.set_destination_status(dest_name, Workspace.Status.PENDING)
-            obj.save()
-
-            push_workspace_task(obj, obj.migration_user)
+            # The failed run is queued again, as the failed destinations of
+            # the workspace were. Switched only if still failed, so a second
+            # click queues nothing.
+            switched = MigrationRun.objects.filter(
+                id=failed.id, status=MigrationRun.Status.FAILURE
+            ).update(status=MigrationRun.Status.PENDING, updated_at=timezone.now())
+            if switched:
+                failed.refresh_from_db()
+                push_workspace_task(failed)
             return HttpResponseRedirect(".")
 
         return super().response_change(request, obj)

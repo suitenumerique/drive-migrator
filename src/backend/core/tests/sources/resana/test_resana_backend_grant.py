@@ -14,6 +14,7 @@ from core.sources.resana.resana_lock_client import (
     ResanaParentDroitError,
 )
 from core.tests.sources.resana.test_resana_backend_lock import (
+    _run_of,
     _stub_resana_clients,
 )
 
@@ -28,7 +29,7 @@ def test_begin_export_grants_unrestricted_root_without_unlocking(monkeypatch, se
     _mock_tm, _members, mock_lock, _logger = _stub_resana_clients(
         monkeypatch, top_level_folder_ids=["root"]
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     mock_lock.return_value.grant_folder_access.assert_called_once_with(
         "2137419", "root", "2040942"
@@ -58,7 +59,7 @@ def test_begin_export_skips_default_inbox_and_grants_other_roots(monkeypatch, se
             "dossier_mere": None,
         },
     ]
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     mock_lock.return_value.grant_folder_access.assert_called_once_with(
         "2137419", "root", "2040942"
@@ -99,7 +100,7 @@ def test_begin_export_unlocks_root_limited_to_someone_else_then_grants(
     mock_lock.return_value.grant_folder_access.side_effect = (
         lambda _slug, folder_id, _user_id: order.append(("grant", folder_id))
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     assert order == [("release", "root"), ("grant", "root")]
     workspace.refresh_from_db()
@@ -120,7 +121,7 @@ def test_begin_export_does_not_unlock_on_an_unknown_grant_error(monkeypatch, set
     mock_lock.return_value.grant_folder_access.side_effect = ResanaLockError("portal")
 
     with pytest.raises(ResanaLockError, match="portal"):
-        ResanaSourceBackend().begin_export(workspace)
+        ResanaSourceBackend().begin_export(_run_of(workspace))
 
     mock_lock.return_value.release_folder_access.assert_not_called()
     workspace.refresh_from_db()
@@ -164,7 +165,7 @@ def test_begin_export_unlocks_child_then_grants_after_child_droit_error(
     mock_lock.return_value.release_folder_access.side_effect = (
         lambda _slug, folder_id: order.append(("release", folder_id))
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     assert order == [
         ("grant", "root"),
@@ -222,7 +223,7 @@ def test_begin_export_unlocks_parent_then_child_when_parent_blocks_unlock(
 
     mock_lock.return_value.grant_folder_access.side_effect = _grant
     mock_lock.return_value.release_folder_access.side_effect = _release
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     assert order == [
         ("grant", "root"),
@@ -284,7 +285,7 @@ def test_begin_export_raises_when_child_droit_remains_after_unlock(
     )
 
     with pytest.raises(ResanaChildDroitError, match="dossiers enfants"):
-        ResanaSourceBackend().begin_export(workspace)
+        ResanaSourceBackend().begin_export(_run_of(workspace))
 
     assert mock_lock.return_value.grant_folder_access.call_count == 2
     mock_lock.return_value.release_folder_access.assert_called_once_with(
@@ -300,7 +301,7 @@ def test_begin_export_does_not_list_or_grant_files(monkeypatch, settings):
     _mock_tm, _members, mock_lock, _logger = _stub_resana_clients(
         monkeypatch, top_level_folder_ids=["folder"]
     )
-    ResanaSourceBackend().begin_export(workspace)
+    ResanaSourceBackend().begin_export(_run_of(workspace))
 
     mock_lock.return_value.list_files.assert_not_called()
     mock_lock.return_value.grant_file_access.assert_not_called()
@@ -356,7 +357,7 @@ def test_get_workspace_structure_adds_php_only_file(monkeypatch, settings):
             "extension": ".pdf",
         }
     ]
-    result = ResanaSourceBackend().get_workspace_structure(workspace)
+    result = ResanaSourceBackend().get_workspace_structure(_run_of(workspace))
 
     folder = result.children[0]
     names = [item.name_with_extension for item in folder.files]
@@ -403,7 +404,7 @@ def test_get_workspace_structure_reuses_php_folders_from_begin_export(
             "extension": ".pdf",
         }
     ]
-    result = ResanaSourceBackend().get_workspace_structure(workspace)
+    result = ResanaSourceBackend().get_workspace_structure(_run_of(workspace))
 
     mock_lock.return_value.list_folders.assert_not_called()
     assert any(item.id == "48006411" for item in result.children[0].files)
@@ -437,7 +438,7 @@ def test_get_workspace_structure_skips_php_name_duplicates(monkeypatch, settings
     mock_lock.return_value.list_files.return_value = [
         {"id": "php-open", "name": "open.odt"}
     ]
-    result = ResanaSourceBackend().get_workspace_structure(workspace)
+    result = ResanaSourceBackend().get_workspace_structure(_run_of(workspace))
 
     assert [item.id for item in result.children[0].files] == ["ged-1"]
 
@@ -477,7 +478,7 @@ def test_get_workspace_structure_keeps_restricted_file_on_name_clash(
             "droit": {"type": "utilisateur", "tabId": ["999"]},
         }
     ]
-    result = ResanaSourceBackend().get_workspace_structure(workspace)
+    result = ResanaSourceBackend().get_workspace_structure(_run_of(workspace))
 
     names = [item.name_with_extension for item in result.children[0].files]
     assert "open.odt" in names
@@ -527,7 +528,7 @@ def test_get_workspace_structure_clears_duplicate_mail_when_the_list_changes(
             "droit": {"type": "utilisateur", "tabId": ["999"]},
         }
     ]
-    ResanaSourceBackend().get_workspace_structure(workspace)
+    ResanaSourceBackend().get_workspace_structure(_run_of(workspace))
 
     workspace.refresh_from_db()
     assert workspace.source_lock_state["duplicate_files"] == [
@@ -576,7 +577,7 @@ def test_get_workspace_structure_keeps_duplicate_mail_when_the_list_is_unchanged
             "droit": {"type": "utilisateur", "tabId": ["999"]},
         }
     ]
-    ResanaSourceBackend().get_workspace_structure(workspace)
+    ResanaSourceBackend().get_workspace_structure(_run_of(workspace))
 
     workspace.refresh_from_db()
     assert workspace.source_lock_state["duplicate_files"] == duplicates
@@ -620,7 +621,7 @@ def test_get_workspace_structure_skips_ambiguous_ged_folder_names(
     mock_lock.return_value.list_files.return_value = [
         {"id": "hidden", "name": "secret.odt"}
     ]
-    result = ResanaSourceBackend().get_workspace_structure(workspace)
+    result = ResanaSourceBackend().get_workspace_structure(_run_of(workspace))
 
     assert all(not folder.files for folder in result.children)
     workspace.refresh_from_db()
@@ -665,7 +666,7 @@ def test_get_workspace_structure_logs_php_files_with_no_ged_folder(
         {"id": "blank", "name": ""},
     ]
     with caplog.at_level("WARNING", logger="core.sources.resana.backend"):
-        result = ResanaSourceBackend().get_workspace_structure(workspace)
+        result = ResanaSourceBackend().get_workspace_structure(_run_of(workspace))
 
     assert all(not folder.files for folder in result.children)
     workspace.refresh_from_db()
@@ -716,7 +717,7 @@ def test_get_workspace_structure_skips_default_inbox_files(monkeypatch, settings
     mock_lock.return_value.list_files.return_value = [
         {"id": "inbox-file", "name": "hidden.odt"}
     ]
-    result = ResanaSourceBackend().get_workspace_structure(workspace)
+    result = ResanaSourceBackend().get_workspace_structure(_run_of(workspace))
 
     mock_lock.return_value.list_files.assert_not_called()
     assert result.children[0].files == []

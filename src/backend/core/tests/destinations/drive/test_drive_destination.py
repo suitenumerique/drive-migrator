@@ -13,7 +13,7 @@ from core.backends.destination import (
 )
 from core.destinations.drive.backend import DriveDestinationBackend
 from core.destinations.drive.drive_backend import FileRejection
-from core.models import Workspace
+from core.models import MigrationRun, Workspace
 
 
 @pytest.fixture(autouse=True)
@@ -55,16 +55,18 @@ def test_label_is_set():
 # ---------------------------------------------------------------------------
 
 
-def _make_workspace(migration_user=None, members=None):
-    ws = MagicMock(spec=Workspace)
-    ws.title = "My Workspace"
-    ws.destination_statuses = {}
-    ws.migration_user = migration_user
-    ws.members = members or []
-    return ws
+def _make_run(user=None, members=None):
+    """A Drive run of a workspace, started by user."""
+    run = MagicMock(spec=MigrationRun)
+    run.workspace = MagicMock(spec=Workspace)
+    run.workspace.title = "My Workspace"
+    run.workspace.members = members or []
+    run.user = user
+    run.destination_metadata = {}
+    return run
 
 
-def _make_migration_user(email="alice@example.com"):
+def _make_user(email="alice@example.com"):
     member = MagicMock()
     member.email = email
     return member
@@ -84,7 +86,7 @@ def test_service_account_mode_uses_service_account_backend(
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
 
-    DriveDestinationBackend().export(_make_workspace(), MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(_make_run(), str(tmp_path))
 
     mock_cls.assert_called_once_with()
 
@@ -95,9 +97,9 @@ def test_service_account_mode_creates_root_folder(mock_cls, tmp_path, settings):
     settings.DRIVE_AUTH_MODE = "service_account"
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
-    workspace = _make_workspace()
+    workspace = _make_run()
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
     mock_backend.create_folder.assert_called_once_with("My Workspace")
 
@@ -108,13 +110,11 @@ def test_service_account_mode_stores_root_id_in_metadata(mock_cls, tmp_path, set
     settings.DRIVE_AUTH_MODE = "service_account"
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
-    workspace = _make_workspace()
+    workspace = _make_run()
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
-    workspace.set_destination_metadata.assert_called_once_with(
-        "drive", {"workspace_id": "root-uuid"}
-    )
+    assert workspace.destination_metadata == {"workspace_id": "root-uuid"}
 
 
 @patch("core.destinations.drive.backend.DriveServiceAccountBackend")
@@ -126,7 +126,7 @@ def test_service_account_mode_creates_subfolders(mock_cls, tmp_path, settings):
     mock_backend.create_subfolder.return_value = {"id": "sub-uuid"}
     (tmp_path / "docs").mkdir()
 
-    DriveDestinationBackend().export(_make_workspace(), MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(_make_run(), str(tmp_path))
 
     mock_backend.create_subfolder.assert_called_once_with("docs", parent_id="root-uuid")
 
@@ -143,7 +143,7 @@ def test_service_account_mode_uploads_files(mock_cls, tmp_path, settings):
     }
     (tmp_path / "report.pdf").write_bytes(b"content")
 
-    DriveDestinationBackend().export(_make_workspace(), MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(_make_run(), str(tmp_path))
 
     mock_backend.create_file_item.assert_called_once_with(
         "report.pdf", parent_id="root-uuid", size=7, item_id=ANY
@@ -163,11 +163,9 @@ def test_service_account_mode_shares_with_migration_user_in_drive(
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
     mock_backend.find_user_by_email.return_value = {"id": "user-uuid"}
-    workspace = _make_workspace(
-        migration_user=_make_migration_user("alice@example.com")
-    )
+    workspace = _make_run(user=_make_user("alice@example.com"))
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
     mock_backend.find_user_by_email.assert_any_call("alice@example.com")
     mock_backend.share_with_user.assert_any_call("root-uuid", "user-uuid")
@@ -182,9 +180,9 @@ def test_service_account_mode_invites_migration_user_not_in_drive(
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
     mock_backend.find_user_by_email.return_value = None
-    workspace = _make_workspace(migration_user=_make_migration_user("new@example.com"))
+    workspace = _make_run(user=_make_user("new@example.com"))
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
     mock_backend.invite_by_email.assert_any_call("root-uuid", "new@example.com")
 
@@ -198,9 +196,7 @@ def test_service_account_mode_skips_sharing_when_no_migration_user(
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
 
-    DriveDestinationBackend().export(
-        _make_workspace(migration_user=None), MagicMock(), str(tmp_path)
-    )
+    DriveDestinationBackend().export(_make_run(user=None), str(tmp_path))
 
     mock_backend.find_user_by_email.assert_not_called()
     mock_backend.share_with_user.assert_not_called()
@@ -216,14 +212,14 @@ def test_service_account_mode_shares_with_workspace_members_in_drive(
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
     mock_backend.find_user_by_email.return_value = {"id": "user-uuid"}
-    workspace = _make_workspace(
+    workspace = _make_run(
         members=[
             {"email": "jean@example.com"},
             {"email": "alice@example.com"},
         ]
     )
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
     emails_queried = [c.args[0] for c in mock_backend.find_user_by_email.call_args_list]
     assert "jean@example.com" in emails_queried
@@ -240,9 +236,9 @@ def test_service_account_mode_invites_unknown_workspace_members(
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
     mock_backend.find_user_by_email.return_value = None
-    workspace = _make_workspace(members=[{"email": "jean@example.com"}])
+    workspace = _make_run(members=[{"email": "jean@example.com"}])
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
     mock_backend.invite_by_email.assert_called_with("root-uuid", "jean@example.com")
 
@@ -253,13 +249,11 @@ def test_service_account_mode_sets_status_success(mock_cls, tmp_path, settings):
     settings.DRIVE_AUTH_MODE = "service_account"
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
-    workspace = _make_workspace()
+    workspace = _make_run()
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
-    workspace.set_destination_status.assert_called_once_with(
-        "drive", Workspace.Status.SUCCESS
-    )
+    workspace.set_status.assert_called_once_with(MigrationRun.Status.SUCCESS)
     workspace.save.assert_called()
 
 
@@ -272,12 +266,12 @@ def test_service_account_mode_does_not_double_share_migration_user_who_is_also_m
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
     mock_backend.find_user_by_email.return_value = {"id": "user-uuid"}
-    workspace = _make_workspace(
-        migration_user=_make_migration_user("alice@example.com"),
+    workspace = _make_run(
+        user=_make_user("alice@example.com"),
         members=[{"email": "alice@example.com"}],
     )
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
     emails_queried = [c.args[0] for c in mock_backend.find_user_by_email.call_args_list]
     assert emails_queried.count("alice@example.com") == 1
@@ -296,7 +290,7 @@ def test_user_token_mode_uses_user_token_backend(mock_cls, tmp_path, settings):
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
     user = MagicMock()
 
-    DriveDestinationBackend().export(_make_workspace(), user, str(tmp_path))
+    DriveDestinationBackend().export(_make_run(user=user), str(tmp_path))
 
     mock_cls.assert_called_once_with(user)
 
@@ -309,11 +303,9 @@ def test_user_token_mode_does_not_share_with_migration_user(
     settings.DRIVE_AUTH_MODE = "user_token"
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
-    workspace = _make_workspace(
-        migration_user=_make_migration_user("alice@example.com")
-    )
+    workspace = _make_run(user=_make_user("alice@example.com"))
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
     emails_queried = [c.args[0] for c in mock_backend.find_user_by_email.call_args_list]
     assert "alice@example.com" not in emails_queried
@@ -326,15 +318,15 @@ def test_user_token_mode_still_shares_with_other_members(mock_cls, tmp_path, set
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
     mock_backend.find_user_by_email.return_value = {"id": "other-user-uuid"}
-    workspace = _make_workspace(
-        migration_user=_make_migration_user("alice@example.com"),
+    workspace = _make_run(
+        user=_make_user("alice@example.com"),
         members=[
             {"email": "alice@example.com"},  # should be skipped
             {"email": "bob@example.com"},  # should be shared
         ],
     )
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
     emails_queried = [c.args[0] for c in mock_backend.find_user_by_email.call_args_list]
     assert "alice@example.com" not in emails_queried
@@ -350,12 +342,12 @@ def test_user_token_mode_shares_with_members_even_without_migration_user(
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
     mock_backend.find_user_by_email.return_value = {"id": "user-uuid"}
-    workspace = _make_workspace(
-        migration_user=None,
+    workspace = _make_run(
+        user=None,
         members=[{"email": "bob@example.com"}],
     )
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
     emails_queried = [c.args[0] for c in mock_backend.find_user_by_email.call_args_list]
     assert "bob@example.com" in emails_queried
@@ -368,12 +360,12 @@ def test_sharing_disabled_skips_share_members(mock_cls, tmp_path, settings):
     settings.DRIVE_SHARE_MEMBERS = False
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
-    workspace = _make_workspace(
-        migration_user=_make_migration_user("alice@example.com"),
+    workspace = _make_run(
+        user=_make_user("alice@example.com"),
         members=[{"email": "bob@example.com"}],
     )
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
     mock_backend.find_user_by_email.assert_not_called()
     mock_backend.share_with_user.assert_not_called()
@@ -403,14 +395,14 @@ def test_uploads_users_csv_when_workspace_has_members(mock_cls, tmp_path, settin
                 captured["lines"] = csv_file.read().splitlines()
 
     mock_backend.upload_to_s3.side_effect = capture_csv
-    workspace = _make_workspace(
+    workspace = _make_run(
         members=[
             {"name": "Doe", "firstName": "Jean", "email": "jean@example.com"},
             {"name": "Martin", "firstName": "Alice", "email": "alice@example.com"},
         ]
     )
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
     mock_backend.create_file_item.assert_any_call(
         "users_list_by_migrator.csv", parent_id="root-uuid", size=ANY, item_id=ANY
@@ -432,11 +424,11 @@ def test_users_csv_removed_from_local_folder_after_upload(mock_cls, tmp_path, se
         "id": "file-uuid",
         "policy": "https://s3.example.com/users_list_by_migrator.csv?sig=x",
     }
-    workspace = _make_workspace(
+    workspace = _make_run(
         members=[{"name": "Doe", "firstName": "Jean", "email": "jean@example.com"}]
     )
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
     assert not (tmp_path / "users_list_by_migrator.csv").exists()
 
@@ -449,9 +441,9 @@ def test_no_users_csv_uploaded_when_workspace_has_no_members(
     settings.DRIVE_AUTH_MODE = "service_account"
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
-    workspace = _make_workspace(members=[])
+    workspace = _make_run(members=[])
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
     uploaded_names = [c.args[0] for c in mock_backend.create_file_item.call_args_list]
     assert "users_list_by_migrator.csv" not in uploaded_names
@@ -476,14 +468,14 @@ def test_export_hands_rejected_files_to_the_archive(
     """export() hands the files Drive refused to the rejected files archive."""
     settings.DRIVE_AUTH_MODE = "service_account"
     mock_cls.return_value.create_folder.return_value = {"id": "root-uuid"}
-    workspace = _make_workspace()
+    workspace = _make_run()
 
     with patch.object(
         DriveDestinationBackend, "_upload_tree", autospec=True
     ) as upload_tree:
         upload_tree.side_effect = _reject_one_file
         destination = DriveDestinationBackend()
-        destination.export(workspace, MagicMock(), str(tmp_path))
+        destination.export(workspace, str(tmp_path))
 
     rejected_files_archive.assert_called_once_with(workspace, destination)
     rejected_files_archive.return_value.build.assert_called_once_with(
@@ -507,7 +499,7 @@ def test_export_builds_the_rejected_files_archive_before_the_mail(
         lambda *args: calls.append("mail")
     )
 
-    DriveDestinationBackend().export(_make_workspace(), MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(_make_run(), str(tmp_path))
 
     assert calls == ["archive", "mail"]
 
@@ -520,7 +512,7 @@ def test_export_reports_no_rejection_when_drive_accepts_everything(
     settings.DRIVE_AUTH_MODE = "service_account"
     mock_cls.return_value.create_folder.return_value = {"id": "root-uuid"}
 
-    DriveDestinationBackend().export(_make_workspace(), MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(_make_run(), str(tmp_path))
 
     assert not _recorded(rejected_files_archive)
 
@@ -532,7 +524,7 @@ def test_export_reports_rejected_files_when_upload_fails(
     """Files refused before a fatal upload error are still reported."""
     settings.DRIVE_AUTH_MODE = "service_account"
     mock_cls.return_value.create_folder.return_value = {"id": "root-uuid"}
-    workspace = _make_workspace()
+    workspace = _make_run()
 
     def reject_then_fail(destination, *args):
         _reject_one_file(destination)
@@ -543,7 +535,7 @@ def test_export_reports_rejected_files_when_upload_fails(
     ) as upload_tree:
         upload_tree.side_effect = reject_then_fail
         with pytest.raises(RuntimeError):
-            DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+            DriveDestinationBackend().export(workspace, str(tmp_path))
 
     assert len(_recorded(rejected_files_archive)) == 1
 
@@ -571,18 +563,18 @@ def test_export_fails_when_drive_rejects_every_file(
     settings.DRIVE_AUTH_MODE = "service_account"
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
-    workspace = _make_workspace(migration_user=_make_migration_user())
+    workspace = _make_run(user=_make_user())
 
     with patch.object(
         DriveDestinationBackend, "_upload_tree", autospec=True
     ) as upload_tree:
         upload_tree.side_effect = _upload(["a.txt", "b.txt"], ["a.txt", "b.txt"])
         with pytest.raises(RuntimeError, match="All 2 file"):
-            DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+            DriveDestinationBackend().export(workspace, str(tmp_path))
 
     assert len(_recorded(rejected_files_archive)) == 2
     mock_backend.find_user_by_email.assert_not_called()
-    workspace.set_destination_status.assert_not_called()
+    workspace.set_status.assert_not_called()
 
 
 @patch("core.destinations.drive.backend.DriveServiceAccountBackend")
@@ -590,17 +582,15 @@ def test_export_succeeds_when_drive_rejects_some_files(mock_cls, tmp_path, setti
     """One file sent is enough for the migration to succeed with its gaps listed."""
     settings.DRIVE_AUTH_MODE = "service_account"
     mock_cls.return_value.create_folder.return_value = {"id": "root-uuid"}
-    workspace = _make_workspace()
+    workspace = _make_run()
 
     with patch.object(
         DriveDestinationBackend, "_upload_tree", autospec=True
     ) as upload_tree:
         upload_tree.side_effect = _upload(["a.txt", "b.txt"], ["a.txt"])
-        DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+        DriveDestinationBackend().export(workspace, str(tmp_path))
 
-    workspace.set_destination_status.assert_called_once_with(
-        "drive", Workspace.Status.SUCCESS
-    )
+    workspace.set_status.assert_called_once_with(MigrationRun.Status.SUCCESS)
 
 
 @patch("core.destinations.drive.backend.DriveServiceAccountBackend")
@@ -611,7 +601,7 @@ def test_export_ignores_the_generated_users_csv_when_checking_rejections(
     its rejection in a workspace without files."""
     settings.DRIVE_AUTH_MODE = "service_account"
     mock_cls.return_value.create_folder.return_value = {"id": "root-uuid"}
-    workspace = _make_workspace()
+    workspace = _make_run()
     csv_name = "users_list_by_migrator.csv"
 
     with patch.object(
@@ -619,14 +609,12 @@ def test_export_ignores_the_generated_users_csv_when_checking_rejections(
     ) as upload_tree:
         upload_tree.side_effect = _upload([csv_name, "a.txt"], ["a.txt"])
         with pytest.raises(RuntimeError):
-            DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+            DriveDestinationBackend().export(workspace, str(tmp_path))
 
         upload_tree.side_effect = _upload([csv_name], [csv_name])
-        DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+        DriveDestinationBackend().export(workspace, str(tmp_path))
 
-    workspace.set_destination_status.assert_called_once_with(
-        "drive", Workspace.Status.SUCCESS
-    )
+    workspace.set_status.assert_called_once_with(MigrationRun.Status.SUCCESS)
 
 
 def _drive_refusal(code):
@@ -670,17 +658,15 @@ def test_file_refused_at_upload_ended_is_skipped(
         _drive_refusal("file_type_not_allowed"),
         None,
     ]
-    workspace = _make_workspace()
+    workspace = _make_run()
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
     assert mock_backend.notify_upload_ended.call_count == 2
     assert _recorded(rejected_files_archive) == [
         RejectedFile("a.txt", "file_type_not_allowed", "id-a.txt")
     ]
-    workspace.set_destination_status.assert_called_once_with(
-        "drive", Workspace.Status.SUCCESS
-    )
+    workspace.set_status.assert_called_once_with(MigrationRun.Status.SUCCESS)
 
 
 @patch("core.destinations.drive.backend.DriveServiceAccountBackend")
@@ -695,9 +681,9 @@ def test_file_refused_at_creation_is_skipped(
         _drive_refusal("item_create_file_extension_not_allowed"),
         create("b.txt", parent_id="root-uuid", size=1, item_id=None),
     ]
-    workspace = _make_workspace()
+    workspace = _make_run()
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
     sent_id = mock_backend.create_file_item.call_args_list[0].kwargs["item_id"]
     assert _recorded(rejected_files_archive) == [
@@ -725,9 +711,9 @@ def test_file_blocked_upstream_at_creation_is_skipped(
         _upstream_block(),
         create("b.txt", parent_id="root-uuid", size=1, item_id=None),
     ]
-    workspace = _make_workspace()
+    workspace = _make_run()
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
     mock_backend.get_item.assert_called_once_with("root-uuid")
     sent_id = mock_backend.create_file_item.call_args_list[0].kwargs["item_id"]
@@ -756,10 +742,10 @@ def test_upstream_block_of_every_request_stops_the_upload(
     blocked = _upstream_block()
     mock_backend.create_file_item.side_effect = blocked
     mock_backend.get_item.side_effect = probe_error
-    workspace = _make_workspace()
+    workspace = _make_run()
 
     with pytest.raises(HTTPError) as excinfo:
-        DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+        DriveDestinationBackend().export(workspace, str(tmp_path))
 
     assert excinfo.value is blocked
 
@@ -775,10 +761,10 @@ def test_upstream_block_at_upload_ended_stops_the_upload(
     settings.DRIVE_AUTH_MODE = "service_account"
     mock_backend = _mock_two_file_upload(mock_cls, tmp_path)
     mock_backend.notify_upload_ended.side_effect = _upstream_block()
-    workspace = _make_workspace()
+    workspace = _make_run()
 
     with pytest.raises(HTTPError):
-        DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+        DriveDestinationBackend().export(workspace, str(tmp_path))
 
     mock_backend.get_item.assert_not_called()
     assert not _recorded(rejected_files_archive)
@@ -794,10 +780,10 @@ def test_other_drive_error_still_stops_the_upload(
     mock_backend.notify_upload_ended.side_effect = _drive_refusal(
         "item_upload_type_unavailable"
     )
-    workspace = _make_workspace()
+    workspace = _make_run()
 
     with pytest.raises(HTTPError):
-        DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+        DriveDestinationBackend().export(workspace, str(tmp_path))
 
     assert mock_backend.notify_upload_ended.call_count == 1
     assert not _recorded(rejected_files_archive)
@@ -816,7 +802,7 @@ def test_export_logs_rejected_files_once_without_paths(mock_cls, tmp_path, setti
         patch("core.destinations.drive.backend.logger") as mock_logger,
     ):
         upload_tree.side_effect = _upload(["a.txt", "b.txt"], ["a.txt"])
-        DriveDestinationBackend().export(_make_workspace(), MagicMock(), str(tmp_path))
+        DriveDestinationBackend().export(_make_run(), str(tmp_path))
 
     mock_logger.error.assert_called_once_with(
         "%s file(s) rejected on upload: %s",
@@ -833,7 +819,7 @@ def test_export_logs_nothing_at_error_without_rejection(mock_cls, tmp_path, sett
     (tmp_path / "report.pdf").write_bytes(b"content")
 
     with patch("core.destinations.drive.backend.logger") as mock_logger:
-        DriveDestinationBackend().export(_make_workspace(), MagicMock(), str(tmp_path))
+        DriveDestinationBackend().export(_make_run(), str(tmp_path))
 
     mock_logger.error.assert_not_called()
 
@@ -851,7 +837,7 @@ def test_export_logs_each_file_before_creating_it(mock_cls, tmp_path, settings):
         patch("core.destinations.drive.backend.logger") as mock_logger,
         pytest.raises(RuntimeError),
     ):
-        DriveDestinationBackend().export(_make_workspace(), MagicMock(), str(tmp_path))
+        DriveDestinationBackend().export(_make_run(), str(tmp_path))
 
     item_id = mock_backend.create_file_item.call_args.kwargs["item_id"]
     mock_logger.info.assert_called_once_with("Uploading file %s (%s bytes)", item_id, 7)
@@ -863,13 +849,11 @@ def test_user_token_mode_sets_status_success(mock_cls, tmp_path, settings):
     settings.DRIVE_AUTH_MODE = "user_token"
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
-    workspace = _make_workspace()
+    workspace = _make_run()
 
-    DriveDestinationBackend().export(workspace, MagicMock(), str(tmp_path))
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
-    workspace.set_destination_status.assert_called_once_with(
-        "drive", Workspace.Status.SUCCESS
-    )
+    workspace.set_status.assert_called_once_with(MigrationRun.Status.SUCCESS)
 
 
 # ---------------------------------------------------------------------------
@@ -885,10 +869,11 @@ def test_export_sends_drive_ready_mail(
     settings.DRIVE_AUTH_MODE = "service_account"
     mock_backend = mock_backend_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
-    workspace = _make_workspace()
+    workspace = _make_run()
     user = MagicMock()
 
-    DriveDestinationBackend().export(workspace, user, str(tmp_path))
+    workspace.user = user
+    DriveDestinationBackend().export(workspace, str(tmp_path))
 
     mock_send = _patch_mails_manager.return_value.send_migration_mail
     mock_send.assert_called_once()

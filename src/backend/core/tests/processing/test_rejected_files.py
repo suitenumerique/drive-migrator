@@ -13,7 +13,7 @@ from core.backends.destination import (
     DestinationRegistry,
     RejectedFile,
 )
-from core.factories import WorkspaceFactory
+from core.factories import MigrationRunFactory, WorkspaceFactory
 from core.processing.rejected_files import (
     REJECTED_FILES_CSV_NAME,
     RejectedFilesArchive,
@@ -28,7 +28,7 @@ class FakeDestination(AbstractDestinationBackend):
     name = "fake"
     label = "Fake Destination"
 
-    def export(self, workspace, user, local_folder_path):
+    def export(self, run, local_folder_path):
         pass
 
 
@@ -80,11 +80,15 @@ def fixture_local_folder(tmp_path):
     return folder
 
 
+def _fake_run(**kwargs):
+    return MigrationRunFactory(destination="fake", **kwargs)
+
+
 def test_build_records_the_rejections_in_upload_errors(local_folder, uploaded):  # pylint: disable=unused-argument
     """Each refused file is recorded with the destination that refused it."""
-    workspace = WorkspaceFactory()
+    run = _fake_run()
 
-    RejectedFilesArchive(workspace, FakeDestination()).build(
+    RejectedFilesArchive(run, FakeDestination()).build(
         str(local_folder),
         [
             RejectedFile(path="big.iso", code="too_big", item_id="item-1"),
@@ -92,8 +96,8 @@ def test_build_records_the_rejections_in_upload_errors(local_folder, uploaded): 
         ],
     )
 
-    workspace.refresh_from_db()
-    assert workspace.upload_errors == [
+    run.refresh_from_db()
+    assert run.upload_errors == [
         {
             "destination": "fake",
             "path": "big.iso",
@@ -104,32 +108,27 @@ def test_build_records_the_rejections_in_upload_errors(local_folder, uploaded): 
     ]
 
 
-def test_build_keeps_the_rejections_of_other_destinations(local_folder, uploaded):  # pylint: disable=unused-argument
-    """Only the entries of this destination are replaced."""
-    other = {"destination": "other", "path": "a.txt", "error": "nope"}
-    workspace = WorkspaceFactory(
-        upload_errors=[
-            other,
-            {"destination": "fake", "path": "old.txt", "error": "old"},
-        ]
+def test_build_replaces_the_rejections_of_the_run(local_folder, uploaded):  # pylint: disable=unused-argument
+    """Building again replaces what the run recorded."""
+    run = _fake_run(
+        upload_errors=[{"destination": "fake", "path": "old.txt", "error": "old"}]
     )
 
-    RejectedFilesArchive(workspace, FakeDestination()).build(
+    RejectedFilesArchive(run, FakeDestination()).build(
         str(local_folder), [RejectedFile(path="big.iso", code="too_big")]
     )
 
-    workspace.refresh_from_db()
-    assert workspace.upload_errors == [
-        other,
+    run.refresh_from_db()
+    assert run.upload_errors == [
         {"destination": "fake", "path": "big.iso", "error": "too_big"},
     ]
 
 
 def test_build_uploads_a_zip_of_the_refused_files(local_folder, uploaded):
     """The zip holds the refused files at their path, but not the accepted ones."""
-    workspace = WorkspaceFactory()
+    run = _fake_run()
 
-    RejectedFilesArchive(workspace, FakeDestination()).build(
+    RejectedFilesArchive(run, FakeDestination()).build(
         str(local_folder),
         [
             RejectedFile(path="big.iso", code="too_big"),
@@ -137,7 +136,7 @@ def test_build_uploads_a_zip_of_the_refused_files(local_folder, uploaded):
         ],
     )
 
-    key = f"workspace_{workspace.id}_rejected_fake.zip"
+    key = f"workspace_{run.workspace_id}_rejected_fake.zip"
     entries = uploaded[key]
     assert entries["big.iso"] == b"iso"
     assert entries["Hébergement/plan.exe"] == b"exe"
@@ -146,17 +145,17 @@ def test_build_uploads_a_zip_of_the_refused_files(local_folder, uploaded):
 
 def test_build_adds_the_failed_files_csv_to_the_zip(local_folder, uploaded):
     """The zip carries the CSV listing every file the migration left behind."""
-    workspace = WorkspaceFactory(
+    run = _fake_run(
         download_errors=[
             {"id": "1", "name": "lost.pdf", "path": "lost.pdf", "error": "boom"}
         ]
     )
 
-    RejectedFilesArchive(workspace, FakeDestination()).build(
+    RejectedFilesArchive(run, FakeDestination()).build(
         str(local_folder), [RejectedFile(path="big.iso", code="too_big")]
     )
 
-    entries = uploaded[f"workspace_{workspace.id}_rejected_fake.zip"]
+    entries = uploaded[f"workspace_{run.workspace_id}_rejected_fake.zip"]
     assert REJECTED_FILES_CSV_NAME == "fichiers-non-migres.csv"
     content = entries[REJECTED_FILES_CSV_NAME].decode("utf-8-sig")
     paths = [row[0] for row in csv.reader(io.StringIO(content), delimiter=";")]
@@ -166,7 +165,7 @@ def test_build_adds_the_failed_files_csv_to_the_zip(local_folder, uploaded):
 def test_build_stores_the_files_without_recompressing(local_folder):
     """Refused files are often big and already compressed (pdf, docx, media):
     deflating them again would only cost time and disk."""
-    workspace = WorkspaceFactory()
+    run = _fake_run()
     compress_types = {}
 
     def upload_file(path, s3_key):  # pylint: disable=unused-argument
@@ -179,7 +178,7 @@ def test_build_stores_the_files_without_recompressing(local_folder):
         "core.processing.rejected_files.ArchiveManager.upload_file",
         side_effect=upload_file,
     ):
-        RejectedFilesArchive(workspace, FakeDestination()).build(
+        RejectedFilesArchive(run, FakeDestination()).build(
             str(local_folder), [RejectedFile(path="big.iso", code="too_big")]
         )
 
@@ -190,22 +189,22 @@ def test_build_leaves_out_the_members_csv(local_folder, uploaded):
     """The members listing is a migrator file, not one of the user's: a refusal
     of it is neither listed nor archived."""
     (local_folder / MEMBERS_CSV_FILENAME).write_bytes(b"members")
-    workspace = WorkspaceFactory()
+    run = _fake_run()
 
-    RejectedFilesArchive(workspace, FakeDestination()).build(
+    RejectedFilesArchive(run, FakeDestination()).build(
         str(local_folder), [RejectedFile(path=MEMBERS_CSV_FILENAME, code="bad_ext")]
     )
 
-    workspace.refresh_from_db()
-    assert workspace.upload_errors == []
+    run.refresh_from_db()
+    assert run.upload_errors == []
     assert not uploaded
 
 
 def test_build_skips_refused_files_missing_locally(local_folder, uploaded):
     """A refused file no longer on disk is still recorded but left out of the zip."""
-    workspace = WorkspaceFactory()
+    run = _fake_run()
 
-    RejectedFilesArchive(workspace, FakeDestination()).build(
+    RejectedFilesArchive(run, FakeDestination()).build(
         str(local_folder),
         [
             RejectedFile(path="big.iso", code="too_big"),
@@ -213,12 +212,12 @@ def test_build_skips_refused_files_missing_locally(local_folder, uploaded):
         ],
     )
 
-    workspace.refresh_from_db()
-    assert [error["path"] for error in workspace.upload_errors] == [
+    run.refresh_from_db()
+    assert [error["path"] for error in run.upload_errors] == [
         "big.iso",
         "gone.txt",
     ]
-    entries = uploaded[f"workspace_{workspace.id}_rejected_fake.zip"]
+    entries = uploaded[f"workspace_{run.workspace_id}_rejected_fake.zip"]
     assert "gone.txt" not in entries
 
 
@@ -226,26 +225,26 @@ def test_build_stores_the_s3_key_next_to_the_destination_metadata(
     local_folder,
     uploaded,  # pylint: disable=unused-argument
 ):
-    """The key is added to the destination metadata, without dropping the rest."""
-    workspace = WorkspaceFactory(destination_metadata={"fake": {"root_id": "r-1"}})
+    """The key is added to the run metadata, without dropping the rest."""
+    run = _fake_run(destination_metadata={"root_id": "r-1"})
 
-    RejectedFilesArchive(workspace, FakeDestination()).build(
+    RejectedFilesArchive(run, FakeDestination()).build(
         str(local_folder), [RejectedFile(path="big.iso", code="too_big")]
     )
 
-    workspace.refresh_from_db()
-    assert workspace.get_destination_metadata("fake") == {
+    run.refresh_from_db()
+    assert run.destination_metadata == {
         "root_id": "r-1",
-        "rejected_files_s3_key": f"workspace_{workspace.id}_rejected_fake.zip",
+        "rejected_files_s3_key": f"workspace_{run.workspace_id}_rejected_fake.zip",
     }
 
 
 def test_build_removes_the_local_zip(local_folder, uploaded, settings, tmp_path):  # pylint: disable=unused-argument
     """The zip is only kept on S3, not in the work dir."""
     settings.APP_WORK_DIR = str(tmp_path / "work")
-    workspace = WorkspaceFactory()
+    run = _fake_run()
 
-    RejectedFilesArchive(workspace, FakeDestination()).build(
+    RejectedFilesArchive(run, FakeDestination()).build(
         str(local_folder), [RejectedFile(path="big.iso", code="too_big")]
     )
 
@@ -254,19 +253,17 @@ def test_build_removes_the_local_zip(local_folder, uploaded, settings, tmp_path)
 
 def test_build_without_rejection_uploads_nothing(local_folder, uploaded):
     """No zip and no key when the destination accepted every file."""
-    workspace = WorkspaceFactory(
-        destination_metadata={
-            "fake": {"root_id": "r-1", "rejected_files_s3_key": "stale.zip"}
-        },
+    run = _fake_run(
+        destination_metadata={"root_id": "r-1", "rejected_files_s3_key": "stale.zip"},
         upload_errors=[{"destination": "fake", "path": "old.txt", "error": "old"}],
     )
 
-    RejectedFilesArchive(workspace, FakeDestination()).build(str(local_folder), [])
+    RejectedFilesArchive(run, FakeDestination()).build(str(local_folder), [])
 
-    workspace.refresh_from_db()
+    run.refresh_from_db()
     assert not uploaded
-    assert workspace.upload_errors == []
-    assert workspace.get_destination_metadata("fake") == {"root_id": "r-1"}
+    assert run.upload_errors == []
+    assert run.destination_metadata == {"root_id": "r-1"}
 
 
 def test_build_still_records_the_rejections_when_s3_fails(
@@ -274,119 +271,149 @@ def test_build_still_records_the_rejections_when_s3_fails(
 ):
     """S3 being down only costs the zip: the migration and its listing go on."""
     settings.APP_WORK_DIR = str(tmp_path / "work")
-    workspace = WorkspaceFactory()
+    run = _fake_run()
 
     with patch(
         "core.processing.rejected_files.ArchiveManager.upload_file",
         side_effect=RuntimeError("S3 down"),
     ):
-        RejectedFilesArchive(workspace, FakeDestination()).build(
+        RejectedFilesArchive(run, FakeDestination()).build(
             str(local_folder), [RejectedFile(path="big.iso", code="too_big")]
         )
 
-    workspace.refresh_from_db()
-    assert workspace.upload_errors == [
+    run.refresh_from_db()
+    assert run.upload_errors == [
         {"destination": "fake", "path": "big.iso", "error": "too_big"}
     ]
-    assert workspace.get_destination_metadata("fake") == {}
+    assert run.destination_metadata == {}
     assert not list((tmp_path / "work").glob("*.zip"))
 
 
 def test_build_still_records_the_rejections_when_the_work_dir_fails(local_folder):
     """A full or read-only disk only costs the zip, like S3 being down."""
-    workspace = WorkspaceFactory()
+    run = _fake_run()
 
     with patch(
         "core.processing.rejected_files.os.makedirs",
         side_effect=OSError("Read-only file system"),
     ):
-        RejectedFilesArchive(workspace, FakeDestination()).build(
+        RejectedFilesArchive(run, FakeDestination()).build(
             str(local_folder), [RejectedFile(path="big.iso", code="too_big")]
         )
 
-    workspace.refresh_from_db()
-    assert workspace.upload_errors == [
+    run.refresh_from_db()
+    assert run.upload_errors == [
         {"destination": "fake", "path": "big.iso", "error": "too_big"}
     ]
-    assert workspace.get_destination_metadata("fake") == {}
+    assert run.destination_metadata == {}
 
 
-def test_clear_deletes_the_zips_of_the_previous_run():
-    """Every destination's zip is deleted from S3 and unlinked from the workspace."""
-    workspace = WorkspaceFactory(
-        destination_metadata={
-            "fake": {"root_id": "r-1", "rejected_files_s3_key": "fake.zip"},
-            "other": {"rejected_files_s3_key": "other.zip"},
-            "archive": {"s3_key": "workspace.zip"},
-        }
+def test_clear_previous_runs_deletes_the_zips_of_earlier_runs():
+    """The zips of the earlier runs of the workspace are deleted from S3 and
+    unlinked from their run; other workspaces are left alone."""
+    workspace = WorkspaceFactory()
+    fake_run = _fake_run(
+        workspace=workspace,
+        status="FAILURE",
+        destination_metadata={"root_id": "r-1", "rejected_files_s3_key": "fake.zip"},
     )
+    other_run = MigrationRunFactory(
+        workspace=workspace,
+        destination="other",
+        status="SUCCESS",
+        destination_metadata={"rejected_files_s3_key": "other.zip"},
+    )
+    elsewhere = _fake_run(destination_metadata={"rejected_files_s3_key": "else.zip"})
+    new_run = _fake_run(workspace=workspace)
 
     with patch(
         "core.processing.rejected_files.ArchiveManager.delete_file"
     ) as delete_file:
-        RejectedFilesArchive.clear(workspace)
+        RejectedFilesArchive.clear_previous_runs(new_run)
 
     assert sorted(call.args[0] for call in delete_file.call_args_list) == [
         "fake.zip",
         "other.zip",
     ]
-    workspace.refresh_from_db()
-    assert workspace.destination_metadata == {
-        "fake": {"root_id": "r-1"},
-        "other": {},
-        "archive": {"s3_key": "workspace.zip"},
-    }
+    for run in (fake_run, other_run, elsewhere):
+        run.refresh_from_db()
+    assert fake_run.destination_metadata == {"root_id": "r-1"}
+    assert other_run.destination_metadata == {}
+    assert elsewhere.destination_metadata == {"rejected_files_s3_key": "else.zip"}
 
 
-def test_clear_still_unlinks_the_zips_when_s3_fails():
+def test_clear_previous_runs_deletes_the_zip_of_an_earlier_attempt_of_the_run():
+    """A retried run no longer links the zip of its failed attempt, in the
+    database and on the instance the export goes on saving."""
+    run = _fake_run(
+        status="PENDING",
+        destination_metadata={"root_id": "r-1", "rejected_files_s3_key": "fake.zip"},
+    )
+
+    with patch(
+        "core.processing.rejected_files.ArchiveManager.delete_file"
+    ) as delete_file:
+        RejectedFilesArchive.clear_previous_runs(run)
+
+    delete_file.assert_called_once_with("fake.zip")
+    assert run.destination_metadata == {"root_id": "r-1"}
+    run.refresh_from_db()
+    assert run.destination_metadata == {"root_id": "r-1"}
+
+
+def test_clear_previous_runs_still_unlinks_the_zips_when_s3_fails():
     """S3 being down must not stop a new run from starting."""
-    workspace = WorkspaceFactory(
-        destination_metadata={"fake": {"rejected_files_s3_key": "fake.zip"}}
+    workspace = WorkspaceFactory()
+    earlier = _fake_run(
+        workspace=workspace,
+        status="FAILURE",
+        destination_metadata={"rejected_files_s3_key": "fake.zip"},
     )
 
     with patch(
         "core.processing.rejected_files.ArchiveManager.delete_file",
         side_effect=RuntimeError("S3 down"),
     ):
-        RejectedFilesArchive.clear(workspace)
+        RejectedFilesArchive.clear_previous_runs(_fake_run(workspace=workspace))
 
-    workspace.refresh_from_db()
-    assert workspace.destination_metadata == {"fake": {}}
+    earlier.refresh_from_db()
+    assert earlier.destination_metadata == {}
 
 
-def test_clear_without_zip_touches_nothing():
-    """No S3 call when no previous run left a zip."""
-    workspace = WorkspaceFactory(destination_metadata={"fake": {"root_id": "r-1"}})
+def test_clear_previous_runs_without_zip_touches_nothing():
+    """No S3 call when no earlier run left a zip."""
+    workspace = WorkspaceFactory()
+    _fake_run(
+        workspace=workspace,
+        status="FAILURE",
+        destination_metadata={"root_id": "r-1"},
+    )
 
     with patch(
         "core.processing.rejected_files.ArchiveManager.delete_file"
     ) as delete_file:
-        RejectedFilesArchive.clear(workspace)
+        RejectedFilesArchive.clear_previous_runs(_fake_run(workspace=workspace))
 
     delete_file.assert_not_called()
 
 
-def test_get_download_url_signs_the_destination_zip():
-    """The URL points at this destination's zip, not another one's."""
-    workspace = WorkspaceFactory(
-        destination_metadata={
-            "fake": {"rejected_files_s3_key": "fake.zip"},
-            "other": {"rejected_files_s3_key": "other.zip"},
-        }
-    )
+def test_get_download_url_signs_the_zip_of_the_run():
+    """The URL points at the zip of the given run."""
+    run = _fake_run(destination_metadata={"rejected_files_s3_key": "fake.zip"})
 
     with patch(
         "core.processing.rejected_files.ArchiveManager.get_presigned_url",
         return_value="http://s3/fake.zip?sig=1",
     ) as get_presigned_url:
-        url = RejectedFilesArchive(workspace, FakeDestination()).get_download_url()
+        url = RejectedFilesArchive.get_download_url(run)
 
     assert url == "http://s3/fake.zip?sig=1"
     get_presigned_url.assert_called_once_with("fake.zip")
 
 
-def test_get_download_url_is_none_without_zip():
-    """No URL when the destination refused nothing."""
-    workspace = WorkspaceFactory()
+@pytest.mark.parametrize("has_run", [True, False])
+def test_get_download_url_is_none_without_zip(has_run):
+    """No URL when the destination refused nothing, or never ran."""
+    run = _fake_run() if has_run else None
 
-    assert RejectedFilesArchive(workspace, FakeDestination()).get_download_url() is None
+    assert RejectedFilesArchive.get_download_url(run) is None
