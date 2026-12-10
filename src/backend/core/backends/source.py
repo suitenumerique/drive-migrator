@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.module_loading import import_string
 
@@ -239,6 +240,29 @@ class AbstractSourceBackend(ABC):
         return workspace
 
 
+def _lock_organizations(source_ws: SourceWorkspace) -> None:
+    """Lock the organizations synchronize() may write for `source_ws`.
+
+    The org refresh locks its organization row, then the advisory lock of
+    each space (canonical_portal_workspace). find_workspace() takes that
+    space lock too, so the organizations are locked first here: both syncs
+    take the locks in the same order and one waits instead of deadlocking.
+    """
+    if not source_ws.organization_id:
+        return
+    rows = Q(source_id=source_ws.id)
+    if source_ws.portal_id:
+        rows |= Q(portal_id=source_ws.portal_id)
+    linked = Workspace.objects.filter(rows, organization__isnull=False).values(
+        "organization_id"
+    )
+    list(
+        Organization.objects.select_for_update()
+        .filter(Q(pk__in=linked) | Q(source_id=source_ws.organization_id))
+        .order_by("pk")
+    )
+
+
 class SourceManager:
     """Load the source backend configured in settings.SOURCE_BACKEND.
 
@@ -271,6 +295,7 @@ class SourceManager:
             # One transaction per workspace: find_workspace() may merge a
             # placeholder into the row saved below.
             with transaction.atomic():
+                _lock_organizations(source_ws)
                 workspace = backend.find_workspace(source_ws)
                 if not workspace:
                     workspace = Workspace(
@@ -281,14 +306,18 @@ class SourceManager:
                 workspace.title = source_ws.title
                 # Absent means the payload did not name an organization. Leave a
                 # previous link in place: the GED list often omits the field.
-                # A link set by the org sync (portal namespace) also wins: the
-                # GED id would create a second row and move the space out of
-                # the admin's organization.
+                # A link set by the org sync (portal namespace) and the GED id
+                # of the same space are the two ids of one organization: they
+                # are reconciled into one row instead of creating a second.
                 portal_linked = (
                     workspace.organization is not None
                     and workspace.organization.portal_id
                 )
-                if source_ws.organization_id and not portal_linked:
+                if source_ws.organization_id and portal_linked:
+                    workspace.organization = Organization.reconcile(
+                        workspace.organization, source_ws.organization_id
+                    )
+                elif source_ws.organization_id:
                     workspace.organization = Organization.from_external_id(
                         source_ws.organization_id,
                         source_ws.organization_name,

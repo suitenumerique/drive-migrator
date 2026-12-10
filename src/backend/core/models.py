@@ -121,9 +121,9 @@ class Organization(BaseModel):
         """Return the organization for this id, creating it when missing.
 
         Looks up source_id, then portal_id. The two namespaces are distinct
-        (portal numeric id vs GED uuid) and no API maps one to the other, so
-        the row of the other sync is then found by its name (see
-        merge_name_twin). An empty name does not replace a stored one.
+        (portal numeric id vs GED uuid); a row is reused only when the strings
+        happen to be equal. A different id stays a second row. An empty name
+        does not replace a stored one.
 
         `from_portal` says the id is a portal id: a new row also stores it as
         portal_id, and a stored row without one gets it. A GED id is never
@@ -133,14 +133,10 @@ class Organization(BaseModel):
         unique constraint reads the row the winner stored.
         """
         organization = cls.find_by_external_id(external_id)
-        if organization is None and name:
-            # The other sync may already know it under its name: reuse that row
-            # instead of creating one merge_name_twin() would delete at once.
-            organization = cls._adopt_name_twin(external_id, name, from_portal)
         if organization is None:
             try:
                 with transaction.atomic():
-                    organization = cls.objects.create(
+                    return cls.objects.create(
                         source_id=external_id,
                         name=name or external_id,
                         portal_id=external_id if from_portal else None,
@@ -158,76 +154,17 @@ class Organization(BaseModel):
             changed = True
         if changed:
             organization.save()
-        if not name:
-            # A name made up from the id never matches the other sync's row.
-            return organization
-        with transaction.atomic():
-            return cls.merge_name_twin(organization)
+        return organization
 
     @classmethod
-    def _adopt_name_twin(cls, external_id: str, name: str, from_portal: bool):
-        """The other namespace's row named `name`, taking `external_id`, or None.
-
-        A GED row gets the portal id below, in from_external_id. A portal row
-        takes the GED id as source_id through reconcile().
-        """
-        twin = cls._twin_by_name(name, portal_side=not from_portal)
-        if twin is None or from_portal:
-            return twin
-        with transaction.atomic():
-            return cls.reconcile(twin, external_id)
-
-    @classmethod
-    def merge_name_twin(cls, organization):
-        """Merge `organization` with the row the other sync stored under its name.
-
-        A portal row (source_id is the portal id) and a GED row (no portal_id)
-        of the same name are one organization: reconcile() keeps the GED row
-        with the portal id. Nothing happens when the name is not unique on the
-        other side (logged). Must run in a transaction. Returns the kept row.
-        """
-        if not organization.portal_id:
-            portal = cls._twin_by_name(
-                organization.name, portal_side=True, exclude_pk=organization.pk
-            )
-            if portal is None:
-                return organization
-            return cls.reconcile(portal, organization.source_id)
-        if organization.source_id != organization.portal_id:
-            return organization
-        ged = cls._twin_by_name(
-            organization.name, portal_side=False, exclude_pk=organization.pk
-        )
-        if ged is None:
-            return organization
-        return cls.reconcile(organization, ged.source_id)
-
-    @classmethod
-    def _twin_by_name(cls, name: str, *, portal_side: bool, exclude_pk=None):
-        """The only row of the other namespace named `name`, or None."""
-        rows = cls.objects.filter(name=name).exclude(pk=exclude_pk)
-        if portal_side:
-            rows = rows.filter(portal_id__isnull=False, source_id=models.F("portal_id"))
-        else:
-            rows = rows.filter(portal_id__isnull=True)
-        rows = list(rows[:2])
-        if len(rows) > 1:
-            struct_logger.warning(
-                "organization_name_twin_ambiguous",
-                organization_name=name,
-                portal_side=portal_side,
-            )
-            return None
-        return rows[0] if rows else None
-
-    @classmethod
-    def reconcile(cls, portal_organization, ged_id: str, ged_name: str = ""):
+    def reconcile(cls, portal_organization, ged_id: str):
         """Make `portal_organization` and the GED id `ged_id` one row.
 
         The portal (admin sync) and the GED (animator sync) know an
-        organization by two ids, and no API maps one to the other: the two
-        rows are paired by their name (merge_name_twin). The kept row has the
-        GED uuid as source_id and the portal id as portal_id.
+        organization by two ids, and no API maps one to the other. The exact
+        pair is a space both syncs see: the org sync linked it to the portal
+        row, and the GED names the organization of that same space. The kept
+        row has the GED uuid as source_id and the portal id as portal_id.
 
         With no row for `ged_id`, the portal row takes it as source_id.
         Otherwise the portal row is merged into the GED row: its workspaces,
@@ -281,9 +218,7 @@ class Organization(BaseModel):
             if value is not None
         ]
         ged_organization.last_sync = max(last_syncs) if last_syncs else None
-        ged_organization.name = (
-            portal_organization.name or ged_name or ged_organization.name
-        )
+        ged_organization.name = portal_organization.name or ged_organization.name
         portal_organization.delete()
         ged_organization.portal_id = portal_id
         ged_organization.save()
