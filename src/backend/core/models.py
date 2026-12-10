@@ -674,6 +674,41 @@ class MigrationRun(BaseModel):
             self.status = self.Status.PROCESSING
         return bool(started)
 
+    def finish(self, status: str) -> bool:
+        """Save the outcome of this run, SUCCESS or FAILURE, if it is still in
+        progress.
+
+        False, and nothing changed, when the run left its progress meanwhile:
+        a run cleared while its export ran stays cleared.
+        """
+        if status not in (self.Status.SUCCESS, self.Status.FAILURE):
+            raise ValueError(f"A run finishes as SUCCESS or FAILURE, not {status}")
+        return self._leave_progress(status)
+
+    def clear_in_progress(self) -> bool:
+        """Clear this run if it is still in progress, as finish() does.
+
+        False, and nothing changed, when it was finished or cleared meanwhile.
+        """
+        return self._leave_progress(self.Status.CLEARED)
+
+    def _leave_progress(self, status: str) -> bool:
+        left = MigrationRun.objects.filter(
+            id=self.id, status__in=self.IN_PROGRESS_STATUSES
+        ).update(status=status, updated_at=timezone.now())
+        if left:
+            self.status = status
+        else:
+            # Cleared meanwhile, or already finished (e.g. a task failing after
+            # its destination succeeded): nothing to save.
+            struct_logger.info(
+                "migration_run_outcome_not_saved",
+                migration_run_id=str(self.id),
+                workspace_id=str(self.workspace_id),
+                status=status,
+            )
+        return bool(left)
+
     def reset_errors(self) -> None:
         """Clear the file errors of an earlier attempt of this run, so its
         mails do not report them."""

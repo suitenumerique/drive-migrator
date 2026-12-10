@@ -170,6 +170,24 @@ def test_other_failure_keeps_the_run_failed(extra_task):
     assert len(run.download_errors) == 1
 
 
+@pytest.mark.parametrize(
+    "status", [MigrationRun.Status.SUCCESS, MigrationRun.Status.CLEARED]
+)
+@pytest.mark.parametrize("exception", [RuntimeError("boom"), ResanaTokenExpired()])
+def test_failure_of_a_run_no_longer_in_progress_sends_nothing(  # pylint: disable=too-many-arguments
+    extra_task, status, exception, mailoutbox, posthog_capture
+):
+    """A task failing once its run succeeded (its user already told), or was
+    cleared by an admin, leaves the run as is: no mail, no failure event."""
+    MigrationRun.objects.filter(id=extra_task.migration_run_id).update(status=status)
+
+    run = _fail(extra_task, exception)
+
+    assert run.status == status
+    assert mailoutbox == []
+    posthog_capture.assert_not_called()
+
+
 def test_token_error_is_logged(extra_task, console_logs):
     """Failure and clear are logged with their reason."""
     _fail(extra_task, ResanaTokenExpired())

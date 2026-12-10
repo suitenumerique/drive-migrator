@@ -51,7 +51,7 @@ class ArchiveDestinationBackend(AbstractDestinationBackend):
             "archive_download",
             {"title": title, "download_url": download_url},
         )
-        run.set_status(MigrationRun.Status.SUCCESS)
+        run.finish(MigrationRun.Status.SUCCESS)
 
     def get_download_url(self, run) -> str:
         manager = ArchiveManager()

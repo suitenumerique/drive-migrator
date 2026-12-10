@@ -12,7 +12,8 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         runs = MigrationRun.objects.exclude(status=MigrationRun.Status.CLEARED)
-        # A run in progress is cleared too, while its export keeps running.
+        # A run in progress is cleared too: its export keeps running, and
+        # MigrationRun.finish() then leaves it cleared.
         in_progress = runs.in_progress().count()
         # Cleared runs are hidden from their workspace and kept as history.
         cleared = runs.update(

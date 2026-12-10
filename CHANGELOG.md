@@ -24,6 +24,8 @@ and this project adheres to
 
 - 🐛(backend) read the migration runs in the organization reporting #373
 - 🐛(backend) export only a migration run still pending #374
+- 🐛(backend) keep a run cleared while its export ran #375
+- 🐛(backend) answer 404 for the archive of a workspace without one #375
 
 ## [v0.18.0] - 2026-12-16
 

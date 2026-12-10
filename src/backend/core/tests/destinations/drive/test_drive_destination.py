@@ -245,7 +245,7 @@ def test_service_account_mode_invites_unknown_workspace_members(
 
 @patch("core.destinations.drive.backend.DriveServiceAccountBackend")
 def test_service_account_mode_sets_status_success(mock_cls, tmp_path, settings):
-    """export() sets destination status to SUCCESS after successful upload."""
+    """export() finishes the run as SUCCESS after successful upload."""
     settings.DRIVE_AUTH_MODE = "service_account"
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
@@ -253,7 +253,7 @@ def test_service_account_mode_sets_status_success(mock_cls, tmp_path, settings):
 
     DriveDestinationBackend().export(workspace, str(tmp_path))
 
-    workspace.set_status.assert_called_once_with(MigrationRun.Status.SUCCESS)
+    workspace.finish.assert_called_once_with(MigrationRun.Status.SUCCESS)
     workspace.save.assert_called()
 
 
@@ -578,7 +578,7 @@ def test_export_fails_when_drive_rejects_every_file(
 
     assert len(_recorded(rejected_files_archive)) == 2
     mock_backend.find_user_by_email.assert_not_called()
-    workspace.set_status.assert_not_called()
+    workspace.finish.assert_not_called()
 
 
 @patch("core.destinations.drive.backend.DriveServiceAccountBackend")
@@ -594,7 +594,7 @@ def test_export_succeeds_when_drive_rejects_some_files(mock_cls, tmp_path, setti
         upload_tree.side_effect = _upload(["a.txt", "b.txt"], ["a.txt"])
         DriveDestinationBackend().export(workspace, str(tmp_path))
 
-    workspace.set_status.assert_called_once_with(MigrationRun.Status.SUCCESS)
+    workspace.finish.assert_called_once_with(MigrationRun.Status.SUCCESS)
 
 
 @patch("core.destinations.drive.backend.DriveServiceAccountBackend")
@@ -618,7 +618,7 @@ def test_export_ignores_the_generated_users_csv_when_checking_rejections(
         upload_tree.side_effect = _upload([csv_name], [csv_name])
         DriveDestinationBackend().export(workspace, str(tmp_path))
 
-    workspace.set_status.assert_called_once_with(MigrationRun.Status.SUCCESS)
+    workspace.finish.assert_called_once_with(MigrationRun.Status.SUCCESS)
 
 
 def _drive_refusal(code):
@@ -670,7 +670,7 @@ def test_file_refused_at_upload_ended_is_skipped(
     assert _recorded(rejected_files_archive) == [
         RejectedFile("a.txt", "file_type_not_allowed", "id-a.txt")
     ]
-    workspace.set_status.assert_called_once_with(MigrationRun.Status.SUCCESS)
+    workspace.finish.assert_called_once_with(MigrationRun.Status.SUCCESS)
 
 
 @patch("core.destinations.drive.backend.DriveServiceAccountBackend")
@@ -851,14 +851,14 @@ def test_export_logs_each_file_before_creating_it(mock_cls, tmp_path, settings):
 @pytest.mark.usefixtures("user_auth_mode")
 @patch("core.destinations.drive.backend.make_user_drive_backend")
 def test_user_token_mode_sets_status_success(mock_cls, tmp_path):
-    """In user token modes, export() sets destination status to SUCCESS."""
+    """In user token modes, export() finishes the run as SUCCESS."""
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
     workspace = _make_run()
 
     DriveDestinationBackend().export(workspace, str(tmp_path))
 
-    workspace.set_status.assert_called_once_with(MigrationRun.Status.SUCCESS)
+    workspace.finish.assert_called_once_with(MigrationRun.Status.SUCCESS)
 
 
 # ---------------------------------------------------------------------------

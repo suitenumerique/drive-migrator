@@ -430,21 +430,25 @@ def task_failure(sender=None, **kwargs):
 
     run.refresh_from_db()
     if reason is None:
-        if run.status in MigrationRun.IN_PROGRESS_STATUSES:
-            run.set_status(MigrationRun.Status.FAILURE)
-        capture_migration_finished(extra_task, run, "failure")
+        saved = run.finish(MigrationRun.Status.FAILURE)
+        if saved:
+            capture_migration_finished(extra_task, run, "failure")
         cleanup_workspace_dir(workspace)
     else:
         # Read first: the cleanup deletes the local files.
         properties = migration_finished_properties(extra_task, run, "failure", reason)
         # Before the clear: a relaunch must not find its local folder deleted.
         cleanup_workspace_dir(workspace)
-        if run.status in MigrationRun.IN_PROGRESS_STATUSES:
-            # Cleared, the workspace counts as never migrated and can be relaunched.
-            run.clear()
-        logger.info("migration_run_cleared_for_retry", failure_reason=reason)
-        # After the clear, so the workspace counts as not migrated.
-        capture_migration_finished(extra_task, run, "failure", properties)
+        # Cleared, the workspace counts as never migrated and can be relaunched.
+        saved = run.clear_in_progress()
+        if saved:
+            logger.info("migration_run_cleared_for_retry", failure_reason=reason)
+            # After the clear, so the workspace counts as not migrated.
+            capture_migration_finished(extra_task, run, "failure", properties)
+    if not saved:
+        # Finished or cleared meanwhile (logged by the run): a run that
+        # succeeded already told its user, one cleared by an admin is hidden.
+        return
 
     mail_manager = MailsManager()
     if reason is None:

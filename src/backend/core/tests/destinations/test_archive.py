@@ -118,7 +118,7 @@ def test_export_uploads_to_s3():
 
 
 def test_export_sets_status_success():
-    """export() sets destination status to SUCCESS on success."""
+    """export() finishes the run as SUCCESS on success."""
     run = _make_run()
 
     with patch("core.destinations.archive.backend.ArchiveManager") as mock_manager_cls:
@@ -128,7 +128,7 @@ def test_export_sets_status_success():
         backend = ArchiveDestinationBackend()
         backend.export(run, "/tmp/workspace")
 
-    run.set_status.assert_called_once_with(MigrationRun.Status.SUCCESS)
+    run.finish.assert_called_once_with(MigrationRun.Status.SUCCESS)
     assert run.destination_metadata == {"s3_key": "http://s3.example.com/ws.zip"}
 
 
