@@ -73,8 +73,7 @@ class WorkspacesProcessAPIView(APIView):
                 if get_drive_auth_mode() == DriveAuthMode.USER_EXCHANGED_TOKEN:
                     DriveUserExchangedTokenBackend(user).exchange()
                 else:
-                    # pylint: disable-next=protected-access
-                    DriveUserTokenBackend(user)._get_token()  # noqa: SLF001
+                    DriveUserTokenBackend(user).get_token()
         except RequestException as exc:
             logger.warning("Could not refresh the Drive token: %s", exc)
             raise APIException("DestinationUnavailable") from exc

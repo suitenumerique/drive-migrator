@@ -326,18 +326,18 @@ class DriveBackend:
     def __init__(self):
         self._access_token = None
         self._token_expires_at = None
-        # Set by _get_token(), so get_me() does not refresh a fresh token again.
+        # Set by get_token(), so get_me() does not refresh a fresh token again.
         self._token_refreshed = False
         self.session = RetryingSession("DRIVE", logger)
         # Per call, not on the session: the S3 upload must not receive the token.
-        self._auth = _BearerTokenAuth(self._get_token)
+        self._auth = _BearerTokenAuth(self.get_token)
 
     @property
     def api_root_url(self) -> str:
         """Get API root URL."""
         return f"{settings.DRIVE_API_BASE_URL}{DriveBackend.API_PREFIX}"
 
-    def _get_token(self) -> str:
+    def get_token(self) -> str:
         """Return a valid access token, refreshing proactively if near expiry."""
         buffer = timedelta(seconds=10)
         if (
@@ -799,7 +799,7 @@ class DriveUserExchangedTokenBackend(DriveBackend):
     def exchange(self) -> None:
         """Exchange the user's ProConnect token for a Drive token, and store it."""
         # Refreshes, and stores, the ProConnect token when it has expired.
-        subject_token = DriveUserTokenBackend(self._user)._get_token()  # noqa: SLF001  # pylint: disable=protected-access
+        subject_token = DriveUserTokenBackend(self._user).get_token()
         try:
             response = get_menshen_client().exchange(
                 TokenExchangeRequest(

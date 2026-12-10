@@ -278,7 +278,7 @@ def test_expired_exchanged_token_is_exchanged_again(menshen):
         exchanged_expires_at=NOW - timedelta(seconds=1),
     )
 
-    token = DriveUserExchangedTokenBackend(user)._get_token()
+    token = DriveUserExchangedTokenBackend(user).get_token()
 
     assert token == "exchanged-tok"
     menshen.exchange.assert_called_once()

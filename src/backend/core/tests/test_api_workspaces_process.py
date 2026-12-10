@@ -60,7 +60,7 @@ def test_drive_token_refresh_fails_raises_drive_token_required():
     data = _workspace_data(workspace, "drive")
 
     with patch("core.api.views.workspaces_process.DriveUserTokenBackend") as mock_cls:
-        mock_cls.return_value._get_token.side_effect = DestinationTokenExpired()
+        mock_cls.return_value.get_token.side_effect = DestinationTokenExpired()
 
         with pytest.raises(APIException) as exc_info:
             view.validation(user, data, [workspace])
@@ -75,7 +75,7 @@ def test_drive_token_refresh_unreachable_raises_destination_unavailable():
     workspace = factories.WorkspaceFactory()
 
     with patch("core.api.views.workspaces_process.DriveUserTokenBackend") as mock_cls:
-        mock_cls.return_value._get_token.side_effect = requests.ConnectionError()
+        mock_cls.return_value.get_token.side_effect = requests.ConnectionError()
 
         with pytest.raises(APIException) as exc_info:
             _make_view().validation(
@@ -87,7 +87,7 @@ def test_drive_token_refresh_unreachable_raises_destination_unavailable():
 
 @override_settings(DRIVE_AUTH_MODE="user_token")
 def test_drive_token_refresh_succeeds_no_exception():
-    """Valid (or refreshable) token must not raise — and _get_token is called."""
+    """Valid (or refreshable) token must not raise — and get_token is called."""
     user = factories.UserFactory()
     workspace = factories.WorkspaceFactory()
 
@@ -96,13 +96,13 @@ def test_drive_token_refresh_succeeds_no_exception():
 
     with patch("core.api.views.workspaces_process.DriveUserTokenBackend") as mock_cls:
         mock_instance = MagicMock()
-        mock_instance._get_token.return_value = "fresh-access-token"
+        mock_instance.get_token.return_value = "fresh-access-token"
         mock_cls.return_value = mock_instance
 
         view.validation(user, data, [workspace])  # must not raise
 
     mock_cls.assert_called_once_with(user)
-    mock_instance._get_token.assert_called_once()
+    mock_instance.get_token.assert_called_once()
 
 
 @override_settings(DRIVE_AUTH_MODE="user_exchanged_token")
