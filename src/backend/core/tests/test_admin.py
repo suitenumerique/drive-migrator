@@ -6,14 +6,16 @@ from traceback import format_exc
 
 from django.contrib import admin
 from django.contrib.messages.storage.fallback import FallbackStorage
+from django.db import connection
 from django.test import Client, RequestFactory
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 import pytest
 from django_celery_results.models import TaskResult
 
 from core.admin import TaskResultListAdmin, UserAdmin, WorkspaceAdmin
-from core.factories import UserFactory, WorkspaceFactory
+from core.factories import MigrationRunFactory, UserFactory, WorkspaceFactory
 from core.models import ExtraTaskInfo, ResanaEmailMapping, User, Workspace
 
 pytestmark = pytest.mark.django_db
@@ -170,6 +172,87 @@ def test_workspace_inline_links_task_result():
         f'<a href="/admin/django_celery_results/taskresult/{task_result_id}/change/">'
         f"{task_result_id}</a>"
     ) in response.content.decode()
+
+
+def _count_queries(client, url):
+    with CaptureQueriesContext(connection) as queries:
+        response = client.get(url)
+    assert response.status_code == 200
+    return len(queries)
+
+
+def test_migration_run_changelist_shows_runs_and_searches_by_user_email():
+    """The runs changelist renders its columns and finds a run by its starter."""
+    run = MigrationRunFactory(status="FAILURE")
+    other = MigrationRunFactory(status="SUCCESS")
+    client = _admin_client()
+
+    content = client.get("/admin/core/migrationrun/").content.decode()
+    assert f'<td class="field-user nowrap">{run.user.email}</td>' in content
+    assert '<td class="field-status">Failure</td>' in content
+
+    found = client.get(
+        "/admin/core/migrationrun/", {"q": run.user.email}
+    ).content.decode()
+    assert str(run.id) in found
+    assert str(other.id) not in found
+
+
+def test_migration_run_changelist_queries_do_not_grow_with_runs():
+    """list_select_related loads workspace and user for the whole page."""
+    client = _admin_client()
+    MigrationRunFactory()
+    one_run = _count_queries(client, "/admin/core/migrationrun/")
+    for _ in range(3):
+        MigrationRunFactory()
+
+    assert _count_queries(client, "/admin/core/migrationrun/") == one_run
+
+
+def test_migration_run_change_page_renders():
+    run = MigrationRunFactory()
+
+    response = _admin_client().get(f"/admin/core/migrationrun/{run.id}/change/")
+
+    assert response.status_code == 200
+
+
+def test_workspace_page_lists_its_migration_runs():
+    """The runs inline shows each run of the workspace, read-only, and the
+    task inline shows the run of each task."""
+    workspace = WorkspaceFactory()
+    run = MigrationRunFactory(workspace=workspace, status="FAILURE")
+    extra_task = _extra_task(workspace, user=run.user)
+    extra_task.migration_run = run
+    extra_task.save()
+
+    response = _admin_client().get(f"/admin/core/workspace/{workspace.id}/change/")
+
+    content = response.content.decode()
+    assert response.status_code == 200
+    runs_inline = content.split('id="migration_runs-group"')[1].split("</fieldset>")[0]
+    assert "Failure" in runs_inline
+    assert run.user.email in runs_inline
+    # Read-only: no form field to edit a run from the workspace.
+    assert 'name="migration_runs-0-status"' not in content
+    # The task inline names its run.
+    assert str(run) in content
+
+
+def test_workspace_page_queries_do_not_grow_with_runs():
+    """The runs inline loads the user of every run in the same query."""
+    workspace = WorkspaceFactory()
+    MigrationRunFactory(workspace=workspace, status="FAILURE")
+    client = _admin_client()
+    url = f"/admin/core/workspace/{workspace.id}/change/"
+    # Fills the content types cache, empty when the test runs first in its
+    # process (alone, or in a parallel worker): not counted in one_run.
+    _count_queries(client, url)
+    one_run = _count_queries(client, url)
+    for _ in range(3):
+        MigrationRunFactory(workspace=workspace, status="FAILURE")
+
+    assert _count_queries(client, url) == one_run
 
 
 def test_taskresult_changelist_shows_workspace_and_user():
