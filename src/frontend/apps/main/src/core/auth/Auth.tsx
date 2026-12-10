@@ -53,7 +53,8 @@ export const Auth = ({ children }: PropsWithChildren) => {
 
       if (!response.ok) {
         if (!publicRoute) {
-          login(pathname);
+          // Keep the query string (e.g. ?workspaceId=… from email links).
+          login(`${window.location.pathname}${window.location.search}`);
           return;
         }
         setIsAuthPending(false);

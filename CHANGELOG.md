@@ -12,6 +12,7 @@ and this project adheres to
 
 - frontend: fix alert adress link 
 - frontend: admin views show connected users instead of managers
+- frontend: keep query string when redirecting to login
 
 ### Security
 
