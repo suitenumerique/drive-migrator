@@ -21,11 +21,6 @@ fake = Faker()
 logger = logging.getLogger("main.commands.demo.create_demo")
 
 
-def random_true_with_probability(probability):
-    """return True with the requested probability, False otherwise."""
-    return random.random() < probability
-
-
 class BulkQueue:
     """A utility class to create Django model instances in bulk by just pushing to a queue."""
 
