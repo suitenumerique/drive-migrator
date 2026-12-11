@@ -278,8 +278,15 @@
 }
 
 .adm-ellipsis {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.adm-title-tooltip {
+  max-width: min(28rem, 90vw);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .adm-warn {

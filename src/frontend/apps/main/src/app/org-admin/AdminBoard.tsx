@@ -7,10 +7,11 @@ import {
   Loader,
   Pagination,
   Select,
+  Tooltip,
   VariantType,
 } from '@gouvfr-lasuite/cunningham-react';
 import { Filter } from '@gouvfr-lasuite/ui-kit';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { fetchAPI } from '@/api/fetchApi';
@@ -539,6 +540,38 @@ const COLUMNS: { field: string; label: string }[] = [
   { field: 'migrated_at', label: 'Migré le' },
 ];
 
+const WorkspaceTitle = ({ title }: { title: string }) => {
+  const titleRef = useRef<HTMLSpanElement>(null);
+  const [overflowing, setOverflowing] = useState(false);
+
+  useLayoutEffect(() => {
+    const element = titleRef.current;
+    // The tooltip replaces this ref. Drop it so the next title is measured again.
+    if (!element) {
+      setOverflowing(false);
+      return;
+    }
+    const next = element.scrollWidth > element.clientWidth;
+    setOverflowing((current) => (current === next ? current : next));
+  }, [title]);
+
+  const label = (
+    <span ref={titleRef} className="adm-ellipsis">
+      {title}
+    </span>
+  );
+
+  if (!overflowing) {
+    return label;
+  }
+
+  return (
+    <Tooltip className="adm-title-tooltip" content={title} placement="top">
+      {label}
+    </Tooltip>
+  );
+};
+
 const WorkspaceTable = ({
   rows,
   ordering,
@@ -599,7 +632,7 @@ const WorkspaceTable = ({
                     <span className="material-icons" aria-hidden>
                       folder
                     </span>
-                    <span className="adm-ellipsis">{row.title}</span>
+                    <WorkspaceTitle title={row.title} />
                   </span>
                 </td>
                 <td>
