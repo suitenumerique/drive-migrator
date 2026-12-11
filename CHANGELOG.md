@@ -16,6 +16,7 @@ and this project adheres to
 
 ### Added
 
+- frontend: show the full admin workspace title in a tooltip
 - backend: mail the user to log in again when a token stops a migration #361
 
 ### Fixed

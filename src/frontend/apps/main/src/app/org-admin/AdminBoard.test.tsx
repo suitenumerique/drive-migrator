@@ -37,6 +37,18 @@ jest.mock('@gouvfr-lasuite/cunningham-react', () => ({
   Loader: () => <div>loading</div>,
   Pagination: () => null,
   Select: () => null,
+  Tooltip: ({
+    children,
+    content,
+  }: {
+    children: React.ReactNode;
+    content: React.ReactNode;
+  }) => (
+    <>
+      {children}
+      <span role="tooltip">{content}</span>
+    </>
+  ),
   VariantType: { ERROR: 'error' },
 }));
 jest.mock('@gouvfr-lasuite/ui-kit', () => ({
@@ -182,5 +194,29 @@ describe('AdminBoard', () => {
       expect(screen.queryByText('Ancien')).not.toBeInTheDocument();
     });
     expect(resolveNext).toBeDefined();
+  });
+
+  it('shows the full workspace title in a tooltip when it is truncated', async () => {
+    const title =
+      "Commission d'études des accréditations nationales — session de printemps 2026";
+    const scrollWidth = jest
+      .spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
+      .mockReturnValue(420);
+    const clientWidth = jest
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(120);
+    mockFetchAPI.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).startsWith('admin/stats')
+          ? response(200, stats)
+          : response(200, { count: 1, results: [row(title)] }),
+      ),
+    );
+
+    render(board('org-1'));
+
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(title);
+    scrollWidth.mockRestore();
+    clientWidth.mockRestore();
   });
 });
