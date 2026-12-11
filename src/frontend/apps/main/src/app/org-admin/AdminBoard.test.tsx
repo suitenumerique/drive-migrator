@@ -18,6 +18,8 @@ jest.mock('react-i18next', () => ({
     i18n: { language: 'fr' },
   }),
 }));
+const mockToast = jest.fn();
+
 jest.mock('@gouvfr-lasuite/cunningham-react', () => ({
   Alert: ({ children }: { children: React.ReactNode }) => (
     <div role="alert">{children}</div>
@@ -37,7 +39,8 @@ jest.mock('@gouvfr-lasuite/cunningham-react', () => ({
   Loader: () => <div>loading</div>,
   Pagination: () => null,
   Select: () => null,
-  VariantType: { ERROR: 'error' },
+  useToastProvider: () => ({ toast: mockToast }),
+  VariantType: { ERROR: 'error', SUCCESS: 'success' },
 }));
 jest.mock('@gouvfr-lasuite/ui-kit', () => ({
   Filter: () => null,
@@ -102,6 +105,7 @@ const board = (organizationId: string) => (
 describe('AdminBoard', () => {
   beforeEach(() => {
     mockFetchAPI.mockReset();
+    mockToast.mockReset();
   });
 
   it('shows an error instead of an empty list when the workspaces call fails', async () => {
@@ -182,5 +186,40 @@ describe('AdminBoard', () => {
       expect(screen.queryByText('Ancien')).not.toBeInTheDocument();
     });
     expect(resolveNext).toBeDefined();
+  });
+
+  it('raises a toast when the refresh succeeds', async () => {
+    mockFetchAPI.mockImplementation((url) =>
+      Promise.resolve(
+        String(url).startsWith('admin/stats')
+          ? response(200, stats)
+          : response(200, { count: 0, results: [] }),
+      ),
+    );
+    const dismiss = jest.fn();
+
+    render(
+      <AdminBoard
+        organizations={[organization('org-1'), organization('org-2')]}
+        organizationId="org-1"
+        onOrganizationChange={jest.fn()}
+        onSyncRequest={jest.fn()}
+        syncing={false}
+        syncFeedback={{ kind: 'success' }}
+        onDismissSyncFeedback={dismiss}
+        dataRevision={0}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockToast).toHaveBeenCalledWith(
+        'Les espaces Resana ont été actualisés.',
+        'success',
+      );
+    });
+    expect(dismiss).toHaveBeenCalled();
+    expect(
+      screen.queryByRole('button', { name: 'Fermer' }),
+    ).not.toBeInTheDocument();
   });
 });
