@@ -34,7 +34,7 @@ export type KpiFilter = {
   connected?: string;
 };
 
-export type ManagerRow = {
+type ManagerRow = {
   name: string;
   email: string;
   connected: boolean;

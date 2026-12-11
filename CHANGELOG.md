@@ -13,6 +13,7 @@ and this project adheres to
 - frontend: remove unused WorkspaceExporting component
 - frontend: remove never rendered components
 - frontend: remove unused modules and helpers
+- frontend: stop exporting symbols used only in their module
 
 ## [v0.17.0] - 2026-12-11
 

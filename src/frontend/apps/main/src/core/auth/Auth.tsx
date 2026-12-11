@@ -28,7 +28,7 @@ interface AuthContextInterface {
   isAuthPending: boolean;
 }
 
-export const AuthContext = React.createContext<AuthContextInterface>({
+const AuthContext = React.createContext<AuthContextInterface>({
   isAuthenticated: false,
   isAuthPending: true,
 });
