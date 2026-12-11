@@ -106,7 +106,7 @@ frontend:
 
 celery:
   command:
-    - "/bin/bash"
+    - "/bin/sh"
     - "-c"
     - "celery -A main.celery_app worker --concurrency=1 -l INFO"
   args: []
@@ -131,6 +131,17 @@ celery:
   extraVolumeMounts: []
   extraVolumes: []
 
+# Pools of migration workers dedicated to some organizations. Each pool
+# adds a StatefulSet "<celery>-<name>" consuming only the queue "<name>",
+# which the Django admin then offers in Organization > Celery queue.
+# Name pools by use, not by organization: moving an organization between
+# pools is done in the admin, without a deployment. Any other key
+# (replicas, resources, nodeSelector, envVars...) overrides "celery".
+#   - name: large-volumes   # queue name and Kubernetes name suffix
+#     concurrency: 2        # default 1
+#     replicas: 2
+celeryDedicatedWorkers: []
+
 # Worker of the admin organization refresh: consumes only the "admin-sync"
 # queue, so a long refresh never waits behind a migration.
 # --concurrency=1 on purpose: each task calls the portal with the PHPSESSID of
@@ -140,7 +151,7 @@ celery:
 celeryAdminSync:
   enabled: true
   command:
-    - "/bin/bash"
+    - "/bin/sh"
     - "-c"
     - "celery -A main.celery_app worker -Q admin-sync --concurrency=1 -l INFO"
   args: []

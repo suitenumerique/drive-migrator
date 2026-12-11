@@ -33,3 +33,11 @@ class CeleryMixin:
             "queue": "admin-sync",
         },
     }
+    # Queues of the dedicated worker pools, the choices of
+    # Organization.celery_queue. Helm sets it from celeryDedicatedWorkers, so
+    # only a queue that workers consume can be chosen.
+    CELERY_DEDICATED_QUEUES = values.ListValue(
+        [],
+        environ_name="CELERY_DEDICATED_QUEUES",
+        environ_prefix=None,
+    )

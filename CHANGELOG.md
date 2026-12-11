@@ -25,6 +25,10 @@ and this project adheres to
 
 - docker: bump Python to 3.14.11-alpine and psycopg to 3.3.10 #355
 
+### Added
+
+- backend: dedicated celery worker pools per organization
+
 ## [v0.16.1] - 2026-12-08
 
 ### Fixed

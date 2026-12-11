@@ -46,6 +46,11 @@ spec:
             {{- if $envVars}}
             {{- $envVars | indent 12 }}
             {{- end }}
+            {{- if and .Values.celeryDedicatedWorkers (not (hasKey (.Values.backend.envVars | default dict) "CELERY_DEDICATED_QUEUES")) }}
+            # Pools the Django admin offers to organizations, unless envVars sets them
+            - name: CELERY_DEDICATED_QUEUES
+              value: {{ include "template.celery.dedicatedQueues" $ | quote }}
+            {{- end }}
           {{- with .Values.backend.securityContext }}
           securityContext:
             {{- toYaml . | nindent 12 }}
