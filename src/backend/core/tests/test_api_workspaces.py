@@ -218,7 +218,8 @@ def test_workspace_integrity_is_null_when_latest_run_has_no_report():
 def test_list_workspaces_reads_integrity_without_extra_query_per_workspace(
     django_assert_max_num_queries,
 ):
-    """The integrity information does not add one query per listed workspace."""
+    """The integrity information and the runs do not add one query per listed
+    workspace."""
     user = factories.UserFactory()
     client = APIClient()
     client.force_login(user)
@@ -226,8 +227,10 @@ def test_list_workspaces_reads_integrity_without_extra_query_per_workspace(
         workspace = factories.WorkspaceFactory()
         user.workspaces.add(workspace)
         _run(workspace, f"t-{index}", _report(1, 2), check_passed=True)
+        factories.MigrationRunFactory(workspace=workspace, status="SUCCESS")
 
-    with django_assert_max_num_queries(3):
+    # Session, count, page of workspaces, then their runs.
+    with django_assert_max_num_queries(4):
         response = client.get("/api/v1.0/workspaces/")
 
     assert response.status_code == 200
@@ -242,9 +245,12 @@ def test_list_workspaces_is_ordered_by_status_then_title():
         ("beta", "SUCCESS"),
         ("Alpha", "SUCCESS"),
         ("gamma", "FAILURE"),
-        ("delta", "NONE"),
+        ("delta", None),
     ]:
-        user.workspaces.add(factories.WorkspaceFactory(title=title, status=status))
+        workspace = factories.WorkspaceFactory(title=title)
+        user.workspaces.add(workspace)
+        if status:
+            factories.MigrationRunFactory(workspace=workspace, status=status)
 
     response = client.get("/api/v1.0/workspaces/")
 
@@ -254,6 +260,43 @@ def test_list_workspaces_is_ordered_by_status_then_title():
         "Alpha",
         "beta",
     ]
+
+
+def test_list_workspaces_shows_the_runs():
+    """The listed values come from the latest run of each destination."""
+    user = factories.UserFactory()
+    workspace = factories.WorkspaceFactory()
+    user.workspaces.add(workspace, factories.WorkspaceFactory())
+    factories.MigrationRunFactory(
+        workspace=workspace,
+        destination="drive",
+        status="PROCESSING",
+        destination_metadata={"workspace_id": "root"},
+        is_truncated=True,
+    )
+    client = APIClient()
+    client.force_login(user)
+
+    results = client.get("/api/v1.0/workspaces/").json()["results"]
+
+    shown = {result["id"]: result for result in results}
+    assert {
+        key: shown[str(workspace.id)][key]
+        for key in (
+            "status",
+            "destination_statuses",
+            "destination_metadata",
+            "is_truncated",
+        )
+    } == {
+        "status": "PENDING",
+        "destination_statuses": {"drive": "PENDING"},
+        "destination_metadata": {"drive": {"workspace_id": "root"}},
+        "is_truncated": True,
+    }
+    other = next(r for r in results if r["id"] != str(workspace.id))
+    assert other["status"] == "NONE"
+    assert other["destination_statuses"] == {}
 
 
 @pytest.mark.parametrize("action", ["resana_error_details", "resana_retry"])
