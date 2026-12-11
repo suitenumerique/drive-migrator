@@ -9,6 +9,8 @@ import pytest
 
 from core import factories
 from core.api.views.workspaces_process import WorkspacesProcessAPIView
+from core.backends.destination import DestinationRegistry
+from core.backends.source import SourceManager
 from core.destinations.drive.backend import DriveDestinationBackend
 from core.destinations.drive.drive_backend import DriveTokenExpired
 from core.models import Workspace
@@ -90,14 +92,26 @@ def test_token_error_resets_the_workspace(extra_task, exception):
     assert workspace.upload_errors == []
 
 
-def test_token_error_asks_to_log_in_to_the_source_again(extra_task, mailoutbox):
-    """The fail mail asks to log in again, with no failed files CSV: the
-    reset cleared the errors of a run that will be relaunched."""
-    _fail(extra_task, ResanaTokenExpired())
+@pytest.mark.parametrize(
+    "exception,label",
+    [
+        (ResanaTokenExpired(), lambda: SourceManager().get_backend().label),
+        (DriveTokenExpired(), lambda: DestinationRegistry.get("drive").label),
+    ],
+)
+def test_token_error_asks_to_log_in_again_to_the_service(
+    extra_task, exception, label, mailoutbox
+):
+    """The mail names the service to log in to again, with no failed files CSV."""
+    _fail(extra_task, exception)
 
     assert len(mailoutbox) == 1
-    assert "Reconnectez-vous" in mailoutbox[0].body
-    assert mailoutbox[0].attachments == []
+    sent = mailoutbox[0]
+    assert sent.to == ["starter@example.com"]
+    assert sent.subject.startswith(f"Reconnectez-vous à {label()}")
+    for body in (sent.body, sent.alternatives[0][0]):
+        assert "relancez la migration de cet espace" in body
+    assert sent.attachments == []
 
 
 def test_token_error_reset_keeps_what_a_sync_changed_meanwhile(extra_task, monkeypatch):

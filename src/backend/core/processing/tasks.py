@@ -406,8 +406,15 @@ def task_failure(sender=None, **kwargs):
         capture_migration_finished(extra_task, "failure", properties)
 
     mail_manager = MailsManager()
-    mail_manager.send_fail_mail(
-        extra_task.user,
-        workspace,
-        source_token_expired=isinstance(exception, SourceTokenExpired),
-    )
+    if reason is None:
+        mail_manager.send_fail_mail(
+            extra_task.user,
+            workspace,
+            source_token_expired=isinstance(exception, SourceTokenExpired),
+        )
+        return
+    if reason == FailureReason.DRIVE_TOKEN_ERROR:
+        service_label = DestinationRegistry.get("drive").label
+    else:
+        service_label = SourceManager().get_backend().label
+    mail_manager.send_token_error_mail(extra_task.user, workspace, service_label)

@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- backend: mail the user to log in again when a token stops a migration #361
+
 ### Fixed
 
 - frontend: fix alert adress link 

@@ -98,3 +98,17 @@ class MailsManager:
             "fail",
             {"title": title, "source_token_expired": source_token_expired},
         )
+
+    def send_token_error_mail(self, user, workspace: Workspace, service_label: str):
+        """Ask the user to log in again to the service whose token expired,
+        then relaunch the migration of the workspace, ready to run again."""
+        title = _(
+            "Reconnectez-vous à %(service)s pour relancer la migration de "
+            "l'espace %(title)s"
+        ) % {"service": service_label, "title": workspace.title}
+        self.send_migration_mail(
+            user,
+            workspace,
+            "token_error",
+            {"title": title, "service_label": service_label},
+        )
