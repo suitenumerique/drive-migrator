@@ -7,6 +7,16 @@ from unittest.mock import patch
 import pytest
 import structlog
 
+from core.menshen import get_menshen_protocol
+
+
+@pytest.fixture(autouse=True)
+def clear_menshen_protocol_cache():
+    """Build the Menshen protocol from each test's settings."""
+    get_menshen_protocol.cache_clear()
+    yield
+    get_menshen_protocol.cache_clear()
+
 
 @pytest.fixture(name="console_logs")
 def fixture_console_logs():

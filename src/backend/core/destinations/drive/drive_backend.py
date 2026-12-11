@@ -10,9 +10,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from celery.utils.log import get_task_logger
-from menshen_client import MenshenClientError, TokenExchangeRequest, TokenType
 from requests.auth import AuthBase
-from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import HTTPError, RequestException
 from tenacity import (
     before_sleep_log,
@@ -23,7 +21,7 @@ from tenacity import (
 
 from core.backends.destination import DestinationTokenExpired
 from core.encryption import decrypt_token, encrypt_token
-from core.menshen import get_menshen_protocol
+from core.menshen import TokenExchangeMixin, is_invalid_grant
 from core.retry_utils import log_final_failure_and_reraise
 from core.retrying_session import (
     RetryingSession,
@@ -190,18 +188,6 @@ def uses_user_identity() -> bool:
 
 class DriveTokenExpired(DestinationTokenExpired, RuntimeError):
     """The ProConnect token cannot be refreshed: the user must log in again."""
-
-
-def _is_invalid_grant(response) -> bool:
-    """Whether the token endpoint refused the token itself (OAuth2's
-    invalid_grant)."""
-    if response.status_code != 400:
-        return False
-    try:
-        payload = response.json()
-    except ValueError:
-        return False
-    return isinstance(payload, dict) and payload.get("error") == "invalid_grant"
 
 
 def clear_drive_tokens(user) -> None:
@@ -687,7 +673,7 @@ class DriveUserTokenBackend(DriveBackend):
             )
             # The provider refuses an expired or revoked refresh token, and nothing
             # else: a refused client is a configuration error, not the user's.
-            if _is_invalid_grant(error.response):
+            if is_invalid_grant(error.response):
                 raise DriveTokenExpired(
                     f"ProConnect refused to refresh the token of user {self._user.email}."
                 ) from error
@@ -742,7 +728,7 @@ class DriveUserTokenBackend(DriveBackend):
         )
 
 
-class DriveUserExchangedTokenBackend(DriveBackend):
+class DriveUserExchangedTokenBackend(TokenExchangeMixin, DriveBackend):
     """Uses a Drive token exchanged with Menshen (RFC 8693) for the user's
     ProConnect token. Targets /external_api/v1.0/.
 
@@ -752,108 +738,24 @@ class DriveUserExchangedTokenBackend(DriveBackend):
     DriveUserTokenBackend.
     """
 
+    exchanged_token_field = "drive_exchanged_token"  # noqa: S105
+    exchanged_token_expires_at_field = "drive_exchanged_token_expires_at"  # noqa: S105
+    token_exchange_audience_setting = "DRIVE_TOKEN_EXCHANGE_AUDIENCE"  # noqa: S105
+    token_exchange_scope_setting = "DRIVE_TOKEN_EXCHANGE_SCOPE"  # noqa: S105
+    token_exchange_label = "Drive (Menshen)"  # noqa: S105
+    token_expired_error = DriveTokenExpired
+
     def __init__(self, user):
         super().__init__()
         self._user = user
-        self._access_token = decrypt_token(user.drive_exchanged_token) or None
-        self._token_expires_at = user.drive_exchanged_token_expires_at
+        self._load_exchanged_token()
 
-    def exchange(self) -> None:
-        """Exchange the user's ProConnect token for a Drive token, and store it."""
+    def _get_subject_token(self) -> str:
         # Refreshes, and stores, the ProConnect token when it has expired.
-        subject_token = DriveUserTokenBackend(self._user).get_token()
-        protocol = get_menshen_protocol()
-        prepared = protocol.prepare_exchange(
-            TokenExchangeRequest(
-                subject_token=subject_token,
-                subject_token_type=TokenType.ACCESS_TOKEN,
-                audience=settings.DRIVE_TOKEN_EXCHANGE_AUDIENCE or None,
-                scope=settings.DRIVE_TOKEN_EXCHANGE_SCOPE or None,
-            )
-        )
-        try:
-            response = self.session.request(
-                prepared.method,
-                prepared.url,
-                data=prepared.data,
-                auth=prepared.auth,
-                headers=prepared.headers,
-                timeout=prepared.timeout,
-                # Replaying an exchange only issues another token.
-                retry=True,
-            )
-            response.raise_for_status()
-        except HTTPError as error:
-            self._log_exchange_failure(
-                f"Menshen returned {describe_oauth_error(error)}"
-            )
-            # Menshen refuses an expired or revoked ProConnect token: logging in
-            # again gives a fresh one. Other refusals are configuration errors.
-            if _is_invalid_grant(error.response):
-                raise DriveTokenExpired(
-                    f"Menshen refused the ProConnect token of user {self._user.email}."
-                ) from error
-            raise
-        except RequestException as error:
-            self._log_exchange_failure(
-                f"Menshen request failed ({describe_request_error(error)})"
-            )
-            raise
-        try:
-            exchanged = protocol.parse_exchange_response(
-                response.status_code, response.text, response.url
-            )
-        except MenshenClientError as error:
-            # Menshen answered something that is not a token exchange response
-            # (unexpected body, wrong URL): a server-side problem, raised as the
-            # request errors callers already handle.
-            self._log_exchange_failure(
-                f"Menshen returned an invalid response ({type(error).__name__})"
-            )
-            raise RequestsConnectionError(
-                f"Menshen returned an invalid response ({type(error).__name__})"
-            ) from error
-        self._access_token = exchanged.access_token
-        self._token_expires_at = timezone.now() + timedelta(
-            seconds=exchanged.expires_in
-        )
-        self._user.drive_exchanged_token = encrypt_token(self._access_token)
-        self._user.drive_exchanged_token_expires_at = self._token_expires_at
-        self._user.save(
-            update_fields=[
-                "drive_exchanged_token",
-                "drive_exchanged_token_expires_at",
-                "updated_at",
-            ]
-        )
-        logger.info(
-            "Drive (Menshen) token exchange succeeded for user %s: "
-            "new exchanged token %s",
-            self._user.id,
-            describe_access_expiry(self._token_expires_at),
-        )
+        return DriveUserTokenBackend(self._user).get_token()
 
     def _can_refresh(self) -> bool:
         return bool(self._user.oidc_refresh_token)
-
-    def _refresh(self):
-        # The token is normally exchanged when the migration starts: exchange
-        # again while the ProConnect token can still be refreshed.
-        logger.info(
-            "Drive (Menshen) token exchange for user %s: %s",
-            self._user.id,
-            "exchanged token missing"
-            if self._access_token is None
-            else f"exchanged token {describe_access_expiry(self._token_expires_at)}",
-        )
-        self.exchange()
-
-    def _log_exchange_failure(self, reason: str) -> None:
-        logger.warning(
-            "Drive (Menshen) token exchange failed for user %s: %s",
-            self._user.id,
-            reason,
-        )
 
 
 def make_user_drive_backend(user) -> DriveBackend:
