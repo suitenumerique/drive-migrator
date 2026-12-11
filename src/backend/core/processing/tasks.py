@@ -8,7 +8,6 @@ from django.utils.translation import gettext as _
 import structlog
 from celery import states
 from celery.signals import before_task_publish, task_failure, task_success
-from celery.utils.log import get_task_logger
 from django_celery_results.models import TaskResult
 
 from core.analytics import local_files_stats, posthog_capture, workspaces_counts
@@ -31,7 +30,7 @@ from core.utils import get_dir_size, sizeof_fmt
 
 from main.celery_app import app
 
-logger = get_task_logger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 def _notify_removed_folder_permissions(user, workspace) -> None:

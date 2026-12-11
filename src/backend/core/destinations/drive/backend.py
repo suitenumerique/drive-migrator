@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 
-from celery.utils.log import get_task_logger
+import structlog
 from requests.exceptions import HTTPError, RequestException
 
 from core.backends.destination import (
@@ -30,7 +30,7 @@ from core.models import Workspace
 from core.processing.integrity import Stage
 from core.processing.rejected_files import RejectedFilesArchive
 
-logger = get_task_logger(__name__)
+logger = structlog.get_logger(__name__)
 
 _UPLOAD_STATE_PENDING = "pending"
 _UPLOAD_STATE_ANALYZING = "analyzing"
