@@ -15,6 +15,7 @@ and this project adheres to
 - frontend: remove unused modules and helpers
 - frontend: stop exporting symbols used only in their module
 - frontend: remove unused dependencies
+- backend: remove unused Resana error details and retry endpoints
 
 ## [v0.17.0] - 2026-12-11
 

@@ -11,7 +11,6 @@ from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 
 from ...backends.destination import DestinationRegistry
-from ...destinations.resana.resana_backend import ResanaBackend
 from ...models import ExtraTaskInfo, Workspace
 from ...processing.folder_helper import ArchiveManager
 from ...processing.rejected_files import RejectedFilesArchive
@@ -92,18 +91,3 @@ class WorkspacesViewset(viewsets.ReadOnlyModelViewSet):  # pylint: disable=too-m
         if url is None:
             raise NotFound("This destination refused no file in the last migration.")
         return Response({"url": url})
-
-    @action(detail=True)
-    def resana_error_details(self, request, *args, **kwargs):
-        workspace = self.get_object()
-        backend = ResanaBackend()
-        details = backend.get_error_details(workspace)
-        job_data = backend.fetch_job(workspace)
-        return Response({"details": details, "job": job_data})
-
-    @action(detail=True)
-    def resana_retry(self, request, *args, **kwargs):
-        workspace = self.get_object()
-        backend = ResanaBackend()
-        data = backend.retry_job(workspace)
-        return Response({"data": data})
