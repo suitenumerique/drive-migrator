@@ -12,6 +12,7 @@ and this project adheres to
 
 - frontend: remove unused WorkspaceExporting component
 - frontend: remove never rendered components
+- frontend: remove unused modules and helpers
 
 ## [v0.17.0] - 2026-12-11
 
