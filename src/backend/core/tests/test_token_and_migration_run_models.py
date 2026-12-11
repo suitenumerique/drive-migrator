@@ -346,6 +346,55 @@ def test_clearing_a_run_hides_it_from_the_workspace(status):
     assert run.workspace.current_migration_run() is None
 
 
+@pytest.mark.parametrize(
+    "status", [MigrationRun.Status.PENDING, MigrationRun.Status.PROCESSING]
+)
+@pytest.mark.parametrize(
+    "outcome", [MigrationRun.Status.SUCCESS, MigrationRun.Status.FAILURE]
+)
+def test_finishing_a_run_in_progress_saves_its_outcome(status, outcome):
+    run = factories.MigrationRunFactory(status=status)
+
+    assert run.finish(outcome) is True
+
+    assert run.status == outcome
+    run.refresh_from_db()
+    assert run.status == outcome
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        MigrationRun.Status.CLEARED,
+        MigrationRun.Status.SUCCESS,
+        MigrationRun.Status.FAILURE,
+    ],
+)
+def test_finishing_a_run_no_longer_in_progress_changes_nothing(status):
+    """A run cleared while its export ran stays cleared, and a finished run
+    keeps its outcome."""
+    run = factories.MigrationRunFactory(status=MigrationRun.Status.PROCESSING)
+    MigrationRun.objects.filter(id=run.id).update(status=status)
+
+    assert run.finish(MigrationRun.Status.SUCCESS) is False
+
+    run.refresh_from_db()
+    assert run.status == status
+
+
+@pytest.mark.parametrize(
+    "status", [MigrationRun.Status.PENDING, MigrationRun.Status.CLEARED]
+)
+def test_a_run_finishes_only_as_success_or_failure(status):
+    run = factories.MigrationRunFactory(status=MigrationRun.Status.PROCESSING)
+
+    with pytest.raises(ValueError, match="SUCCESS or FAILURE"):
+        run.finish(status)
+
+    run.refresh_from_db()
+    assert run.status == MigrationRun.Status.PROCESSING
+
+
 def test_a_run_builds_the_failed_files_csv_of_its_own_errors():
     """The CSV comes from the run's errors, not the workspace's."""
     run = factories.MigrationRunFactory(

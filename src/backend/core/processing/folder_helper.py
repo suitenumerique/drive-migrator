@@ -15,6 +15,9 @@ from core.processing.folder_creator import FolderCreator
 
 logger = get_task_logger(__name__)
 
+# Key of the S3 path of the zip in the metadata of an archive run.
+ARCHIVE_S3_KEY = "s3_key"
+
 
 class ProgressPercentage:
     def __init__(self, filename):
@@ -88,7 +91,7 @@ class ArchiveManager:
 
     def get_download_url(self, run):
         """Short-lived URL of the archive of run, an archive MigrationRun."""
-        s3_key = run.destination_metadata.get("s3_key") if run else None
+        s3_key = run.destination_metadata.get(ARCHIVE_S3_KEY) if run else None
         if not s3_key:
             raise ValueError("Workspace does not have an archive path")
 

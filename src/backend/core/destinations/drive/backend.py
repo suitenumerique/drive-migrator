@@ -162,7 +162,7 @@ class DriveDestinationBackend(AbstractDestinationBackend):
         )
         MailsManager().send_migration_mail(user, run, "drive_ready", {"title": title})
 
-        run.set_status(MigrationRun.Status.SUCCESS)
+        run.finish(MigrationRun.Status.SUCCESS)
 
     def _write_users_csv(self, workspace, local_folder_path: str) -> str | None:
         """Write one email per line, with no header, so Drive can parse the file."""

@@ -376,8 +376,7 @@ def task_failure(sender=None, **kwargs):
     workspace = extra_task.workspace
 
     run.refresh_from_db()
-    if run.status in MigrationRun.IN_PROGRESS_STATUSES:
-        run.set_status(MigrationRun.Status.FAILURE)
+    run.finish(MigrationRun.Status.FAILURE)
     capture_migration_finished(extra_task, run, "failure")
 
     cleanup_workspace_dir(workspace)

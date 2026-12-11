@@ -757,12 +757,9 @@ def test_task_success_handler_skips_tasks_without_run(run):
     mock_cleanup.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "status", [MigrationRun.Status.PENDING, MigrationRun.Status.PROCESSING]
-)
-def test_task_failure_handler_sets_the_run_in_progress_to_failure(run, status):
-    """task_failure() sets the run still in progress to FAILURE."""
-    run.status = status
+def test_task_failure_handler_finishes_the_run_as_failure(run):
+    """task_failure() finishes the run as FAILURE: a run already finished or
+    cleared keeps its status (see MigrationRun.finish)."""
     sender, extra_task = _finished_task(run)
 
     with (
@@ -775,24 +772,7 @@ def test_task_failure_handler_sets_the_run_in_progress_to_failure(run, status):
         task_failure_handler(sender=sender)
 
     run.refresh_from_db.assert_called_once_with()
-    run.set_status.assert_called_once_with(MigrationRun.Status.FAILURE)
-
-
-def test_task_failure_handler_keeps_a_finished_run(run):
-    """A run the destination already finished keeps its status."""
-    run.status = MigrationRun.Status.SUCCESS
-    sender, extra_task = _finished_task(run)
-
-    with (
-        _patch_lookups(extra_task),
-        patch("core.processing.tasks.cleanup_workspace_dir"),
-        patch("core.processing.tasks.MailsManager"),
-        patch("core.processing.tasks.posthog_capture"),
-        patch("core.processing.tasks.workspaces_counts", return_value={}),
-    ):
-        task_failure_handler(sender=sender)
-
-    run.set_status.assert_not_called()
+    run.finish.assert_called_once_with(MigrationRun.Status.FAILURE)
 
 
 @pytest.mark.parametrize(

@@ -104,3 +104,27 @@ def test_refresh_job_sends_no_mail_while_job_still_running():
         "files_success": 3,
         "files_error": 0,
     }
+
+
+def test_refresh_job_leaves_a_run_cleared_meanwhile(monkeypatch):
+    """A run cleared while its job ran stays cleared once the job is over."""
+    run = _make_run()
+    MigrationRun.objects.filter(id=run.id).update(status=MigrationRun.Status.CLEARED)
+    monkeypatch.setattr(
+        ResanaBackend,
+        "fetch_job",
+        lambda _self, _run: {
+            "status": "completed",
+            "numberOfFilesSuccess": 1,
+            "numberOfFilesError": 0,
+        },
+    )
+    monkeypatch.setattr(
+        "core.destinations.resana.resana_backend.MailsManager.send_migration_mail",
+        lambda *_args: None,
+    )
+
+    ResanaBackend().refresh_job(run)
+
+    run.refresh_from_db()
+    assert run.status == MigrationRun.Status.CLEARED
