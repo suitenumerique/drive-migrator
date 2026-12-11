@@ -1,8 +1,10 @@
 import {
+  RESANA_RETURN_STORAGE_KEY,
   getConnectPath,
   getMigrationDestination,
   isMigrationTarget,
   needsProConnect,
+  takeResanaReturnPath,
 } from '../migrationTarget';
 
 describe('isMigrationTarget', () => {
@@ -42,4 +44,28 @@ describe('getMigrationDestination', () => {
   it('maps La Suite Fichiers to Drive', () => {
     expect(getMigrationDestination('lasuite-fichiers')).toBe('drive');
   });
+});
+
+describe('takeResanaReturnPath', () => {
+  afterEach(() => sessionStorage.clear());
+
+  it('returns the stored path once', () => {
+    sessionStorage.setItem(
+      RESANA_RETURN_STORAGE_KEY,
+      '/org-admin/?organization=12',
+    );
+
+    expect(takeResanaReturnPath()).toBe('/org-admin/?organization=12');
+    expect(takeResanaReturnPath()).toBeNull();
+  });
+
+  it.each(['https://evil.example', '//evil.example', 'org-admin'])(
+    'ignores %s, which is not a same-origin path',
+    (value) => {
+      sessionStorage.setItem(RESANA_RETURN_STORAGE_KEY, value);
+
+      expect(takeResanaReturnPath()).toBeNull();
+      expect(sessionStorage.getItem(RESANA_RETURN_STORAGE_KEY)).toBeNull();
+    },
+  );
 });

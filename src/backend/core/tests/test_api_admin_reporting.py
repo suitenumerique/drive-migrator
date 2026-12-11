@@ -21,7 +21,7 @@ from core.backends.organization_sync import (
 from core.models import ExtraTaskInfo, FeatureFlag, Workspace
 from core.processing.tasks import sync_organization_workspaces
 from core.sources.resana.resana_members_client import ResanaPortalError
-from core.sources.resana.token_manager import ResanaTokenExpired
+from core.sources.resana.token_manager import ResanaTokenExpired, ResanaTokenManager
 
 from main.celery_app import app
 
@@ -653,8 +653,114 @@ def fixture_local_cache(settings):
     cache.clear()
 
 
+class _ResanaSource:  # pylint: disable=too-few-public-methods
+    """Stands for the configured source backend: only its type is read."""
+
+    source_type = "resana"
+
+
+def _resana_token_check(monkeypatch, error=None):
+    """Make Resana the source and its token check record the user or raise."""
+    checked = []
+
+    def ensure_offline_token(manager):
+        checked.append(manager.user)
+        if error is not None:
+            raise error
+
+    monkeypatch.setattr(
+        "core.api.views.admin_reporting.SourceManager.get_backend",
+        lambda _self: _ResanaSource(),
+    )
+    monkeypatch.setattr(
+        ResanaTokenManager, "ensure_offline_token", ensure_offline_token
+    )
+    return checked
+
+
+@pytest.fixture(name="valid_source_token")
+def fixture_valid_source_token(monkeypatch):
+    """A Resana token the check accepts, so no Keycloak call is made."""
+    return _resana_token_check(monkeypatch)
+
+
 @reporting
 @pytest.mark.usefixtures("local_cache")
+@pytest.mark.parametrize(
+    ("error", "error_name"),
+    [
+        (ResanaTokenExpired(), "ResanaTokenRequired"),
+        (requests.ConnectionError(), "SourceUnavailable"),
+    ],
+)
+def test_synchronize_checks_the_source_token_before_queuing(
+    client, monkeypatch, error, error_name
+):
+    """An unusable source token answers at once and queues nothing."""
+    user = factories.UserFactory()
+    client.force_login(user)
+    organization = factories.OrganizationFactory(source_id="12")
+    organization.admins.add(user)
+    _resana_token_check(monkeypatch, error)
+    calls = []
+    monkeypatch.setattr(
+        "core.api.views.admin_reporting.sync_organization_workspaces.apply_async",
+        lambda *_args, **kwargs: calls.append(kwargs),
+    )
+
+    response = client.post(SYNCHRONIZE.format(source_id="12"))
+
+    assert response.status_code == 403
+    assert response.json()["error_name"] == error_name
+    assert not calls
+    assert cache.get(organization_sync_lock_key("12")) is None
+
+
+@reporting
+@pytest.mark.usefixtures("local_cache")
+def test_synchronize_checks_the_token_of_the_requesting_admin(
+    client, monkeypatch, valid_source_token
+):
+    """The token checked is the one of the admin who asks for the refresh."""
+    user = factories.UserFactory()
+    client.force_login(user)
+    organization = factories.OrganizationFactory(source_id="12")
+    organization.admins.add(user)
+    monkeypatch.setattr(
+        "core.api.views.admin_reporting.sync_organization_workspaces.apply_async",
+        lambda *_args, **_kwargs: None,
+    )
+
+    response = client.post(SYNCHRONIZE.format(source_id="12"))
+
+    assert response.status_code == 202
+    assert valid_source_token == [user]
+
+
+@reporting
+@pytest.mark.usefixtures("local_cache")
+def test_synchronize_skips_the_resana_check_for_another_source(
+    client, monkeypatch, valid_source_token
+):
+    """Another source has no Resana token to check."""
+    user = factories.UserFactory()
+    client.force_login(user)
+    organization = factories.OrganizationFactory(source_id="12")
+    organization.admins.add(user)
+    monkeypatch.setattr(_ResanaSource, "source_type", "osmose")
+    monkeypatch.setattr(
+        "core.api.views.admin_reporting.sync_organization_workspaces.apply_async",
+        lambda *_args, **_kwargs: None,
+    )
+
+    response = client.post(SYNCHRONIZE.format(source_id="12"))
+
+    assert response.status_code == 202
+    assert not valid_source_token
+
+
+@reporting
+@pytest.mark.usefixtures("local_cache", "valid_source_token")
 def test_synchronize_enqueues_the_workspace_task_once(client, monkeypatch, settings):
     """A second post while the lock is held returns the same task and queues nothing."""
     user = factories.UserFactory()
@@ -685,7 +791,7 @@ def test_synchronize_enqueues_the_workspace_task_once(client, monkeypatch, setti
 
 
 @reporting
-@pytest.mark.usefixtures("local_cache")
+@pytest.mark.usefixtures("local_cache", "valid_source_token")
 def test_synchronize_frees_the_lock_when_the_task_cannot_be_queued(client, monkeypatch):
     """A broker error does not leave the organization locked."""
     user = factories.UserFactory()

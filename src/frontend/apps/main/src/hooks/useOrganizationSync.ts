@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { fetchAPI } from '@/api/fetchApi';
 import { lastSyncAdvanced } from '@/app/org-admin/sync';
+import { RESANA_RETURN_STORAGE_KEY } from '@/core/migrationTarget';
 import { AdminContextResult, AdminOrganization } from '@/hooks/useAdminContext';
 
 const POLL_MS = 5000;
@@ -39,6 +40,7 @@ export type SyncFeedback =
   | { kind: 'syncing' }
   | { kind: 'success' }
   | { kind: 'timeout' }
+  | { kind: 'reconnect' }
   | { kind: 'error'; messageKey: string };
 
 type Options = {
@@ -172,6 +174,11 @@ export function useOrganizationSync({
       setFeedback({ kind: 'error', messageKey: UNAVAILABLE });
       return;
     }
+    if (response.status === 403 && errorName === 'ResanaTokenRequired') {
+      inFlightRef.current = false;
+      setFeedback({ kind: 'reconnect' });
+      return;
+    }
     if (response.status === 403) {
       const messageKey =
         errorName === 'FeatureNotEnabled'
@@ -212,10 +219,33 @@ export function useOrganizationSync({
     tick();
   }, [organizationId, organizations, poll, stopPolling]);
 
+  // Log in to Resana again and come back to this page, not to /connect.
+  const reconnect = useCallback(async () => {
+    sessionStorage.setItem(
+      RESANA_RETURN_STORAGE_KEY,
+      `${window.location.pathname}${window.location.search}`,
+    );
+    try {
+      const response = await fetchAPI('resana/auth/connect', undefined, {
+        logoutOn401: false,
+      });
+      if (response.ok) {
+        const body = (await response.json()) as { authorize_url: string };
+        window.location.replace(body.authorize_url);
+        return;
+      }
+    } catch {
+      // Reported below.
+    }
+    sessionStorage.removeItem(RESANA_RETURN_STORAGE_KEY);
+    setFeedback({ kind: 'error', messageKey: UNAVAILABLE });
+  }, []);
+
   return {
     syncing: feedback.kind === 'syncing',
     feedback,
     dismissFeedback: () => setFeedback({ kind: 'idle' }),
     startSync,
+    reconnect,
   };
 }
