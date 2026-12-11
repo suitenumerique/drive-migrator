@@ -9,6 +9,7 @@ import {
   Select,
   Tooltip,
   VariantType,
+  useToastProvider,
 } from '@gouvfr-lasuite/cunningham-react';
 import { Filter } from '@gouvfr-lasuite/ui-kit';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -50,6 +51,8 @@ type Props = {
   dataRevision: number;
 };
 
+const toastedSuccesses = new WeakSet<SyncFeedback>();
+
 const formatCount = (value: number) =>
   new Intl.NumberFormat('fr-FR').format(value);
 
@@ -79,6 +82,7 @@ export const AdminBoard = ({
   dataRevision,
 }: Props) => {
   const { t, i18n } = useTranslation();
+  const { toast } = useToastProvider();
   const organization = organizations.find((item) => item.id === organizationId);
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [searchInput, setSearchInput] = useState('');
@@ -170,6 +174,15 @@ export const AdminBoard = ({
       cancelled = true;
     };
   }, [organizationId, filters, dataRevision]);
+
+  useEffect(() => {
+    if (syncFeedback.kind !== 'success' || toastedSuccesses.has(syncFeedback)) {
+      return;
+    }
+    toastedSuccesses.add(syncFeedback);
+    toast(t('Les espaces Resana ont été actualisés.'), VariantType.SUCCESS);
+    onDismissSyncFeedback();
+  }, [onDismissSyncFeedback, syncFeedback, t, toast]);
 
   const applyKpi = (filter: KpiFilter) => {
     setSearchInput('');
@@ -293,14 +306,6 @@ export const AdminBoard = ({
           )}
           {syncFeedback.kind === 'syncing' && (
             <p className="adm-muted">{t('Synchronisation en cours…')}</p>
-          )}
-          {syncFeedback.kind === 'success' && (
-            <Alert type={VariantType.SUCCESS}>
-              {t('Les espaces Resana ont été actualisés.')}
-              <Button variant="tertiary" onClick={onDismissSyncFeedback}>
-                {t('Fermer')}
-              </Button>
-            </Alert>
           )}
           {syncFeedback.kind === 'timeout' && (
             <Alert type={VariantType.WARNING}>
