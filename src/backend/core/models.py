@@ -31,6 +31,13 @@ FAILED_FILES_CSV_HEADER = ["Chemin", "Nom du fichier", "Étape", "Motif", "Code"
 
 DOWNLOAD_FAILED_CODE = "download_failed"
 
+# MigrationRun statuses of a run not finished yet. Kept at module level so
+# the unique constraint in MigrationRun.Meta can use it.
+RUN_IN_PROGRESS_STATUSES = ["PENDING", "PROCESSING"]
+
+# Attribute filled by prefetch_migration_runs_by_relevance.
+RUNS_BY_RELEVANCE_ATTR = "migration_runs_by_relevance"
+
 
 class BaseModel(models.Model):
     """
@@ -350,6 +357,19 @@ class Workspace(BaseModel):
             error["error"],
         ]
 
+    def current_migration_run(self):
+        """Return the run the workspace API displays, or None.
+
+        The run in progress, else the latest run not cleared (see
+        MigrationRunQuerySet.by_relevance). Uses the runs prefetched by
+        prefetch_migration_runs_by_relevance() when present, so a list of
+        workspaces costs one query for all of their runs.
+        """
+        prefetched = getattr(self, RUNS_BY_RELEVANCE_ATTR, None)
+        if prefetched is not None:
+            return prefetched[0] if prefetched else None
+        return MigrationRun.objects.filter(workspace=self).by_relevance().first()
+
     def sync_status(self):
         self.status = self.compute_status()
 
@@ -365,6 +385,302 @@ class Workspace(BaseModel):
         return self.Status.SUCCESS
 
 
+class Token(BaseModel):
+    """A user credential on one platform.
+
+    The side it is used on (source or destination) belongs to the run that
+    uses it, not to the credential: one Resana connection serves both sides
+    from a single row, so refreshing it never invalidates a copy.
+
+    Several rows may share the same user and backend: a login may rewrite
+    one row, and another credential may be stored beside it. Platform-specific
+    values belong in extra_info. This model does not name them.
+
+    Secrets are stored encrypted: access_token, refresh_token and the secret
+    values of extra_info hold core.encryption.encrypt_token ciphertext, never
+    the plain value. Read them through decrypt_token.
+    """
+
+    class Backend(models.TextChoices):
+        """Platforms that hold user credentials."""
+
+        DRIVE = "drive", _("Drive")
+        RESANA = "resana", _("Resana")
+
+    user = models.ForeignKey(
+        "User",
+        on_delete=models.CASCADE,
+        related_name="tokens",
+    )
+    backend = models.CharField(
+        max_length=64,
+        choices=Backend.choices,
+        help_text=_("Platform this credential belongs to."),
+    )
+    access_token = models.TextField(
+        blank=True,
+        default="",
+        help_text=_("Encrypted with core.encryption.encrypt_token."),
+    )
+    refresh_token = models.TextField(
+        blank=True,
+        default="",
+        help_text=_("Encrypted with core.encryption.encrypt_token."),
+    )
+    expires_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text=_("Expiry datetime of the stored access token."),
+    )
+    extra_info = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text=_(
+            "Platform-specific values. Secrets are encrypted with "
+            "core.encryption.encrypt_token."
+        ),
+    )
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["user", "backend", "-created_at"],
+                name="token_user_backend_idx",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.backend} token for user {self.user_id}"
+
+
+class MigrationRunQuerySet(models.QuerySet):
+    """Queries on migration runs."""
+
+    def in_progress(self):
+        return self.filter(status__in=MigrationRun.IN_PROGRESS_STATUSES)
+
+    def succeeded(self):
+        return self.filter(status=MigrationRun.Status.SUCCESS)
+
+    def by_relevance(self):
+        """The runs worth showing, the most relevant first.
+
+        Cleared runs are left out. The run in progress comes first (there is
+        at most one per workspace), then the other runs, latest first. The
+        first row of a workspace is the one its API displays.
+        """
+        return (
+            self.exclude(status=MigrationRun.Status.CLEARED)
+            .annotate(
+                relevance=models.Case(
+                    models.When(status__in=MigrationRun.IN_PROGRESS_STATUSES, then=0),
+                    default=1,
+                )
+            )
+            .order_by("relevance", "-created_at")
+        )
+
+
+class MigrationRun(BaseModel):
+    """One migration attempt of a workspace, towards a single destination.
+
+    The migration process sets the status: PENDING until it picks the run
+    up, PROCESSING while it migrates, then SUCCESS or FAILURE. No finer
+    steps: the migration is moving from downloading everything then uploading
+    to a per-file process. CLEARED hides a run from the workspace and keeps
+    it as history.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING"
+        PROCESSING = "PROCESSING"
+        SUCCESS = "SUCCESS"
+        FAILURE = "FAILURE"
+        CLEARED = "CLEARED"
+
+    # Statuses of a run not finished yet: at most one per workspace.
+    IN_PROGRESS_STATUSES = RUN_IN_PROGRESS_STATUSES
+
+    workspace = models.ForeignKey(
+        Workspace,
+        on_delete=models.CASCADE,
+        related_name="migration_runs",
+    )
+    # Who started this run. Replaces Workspace.migration_user, which only keeps
+    # the last one and goes away with the other run columns of Workspace.
+    user = models.ForeignKey(
+        "User",
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name="migration_runs",
+    )
+
+    status = models.CharField(
+        max_length=10,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+    destination = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        help_text=_(
+            "Name of the destination backend, e.g. 'drive'. Empty for runs "
+            "copied from before MigrationRun whose destination was not stored."
+        ),
+    )
+
+    # Destination metadata of this run (IDs, job IDs, file counts, etc.).
+    destination_metadata = models.JSONField(default=dict, blank=True)
+
+    # Set by the export task when MIGRATION_FILE_LIMIT_PER_WORKSPACE truncated
+    # this workspace's file tree (i.e. it had more files than the configured limit).
+    is_truncated = models.BooleanField(default=False)
+
+    # Files that FolderCreator failed to download from the source backend.
+    # Each entry: {"id": str, "name": str, "path": str, "error": str}, where "id"
+    # is the source file id and "path" is relative to the workspace root (see
+    # FolderCreator.get_workspace_path). Set by the export task.
+    download_errors = models.JSONField(default=list, blank=True)
+
+    # Files the destination refused during this run, which skipped them.
+    # Each entry: {"destination": str, "path": str, "error": str, "item_id": str
+    # (optional)}, where "path" is relative to the workspace root and "error" is
+    # the destination's code (see AbstractDestinationBackend.describe_rejection).
+    upload_errors = models.JSONField(default=list, blank=True)
+
+    source_token = models.ForeignKey(
+        Token,
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name="source_migration_runs",
+    )
+    destination_token = models.ForeignKey(
+        Token,
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name="destination_migration_runs",
+    )
+
+    objects = MigrationRunQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["workspace"],
+                condition=models.Q(status__in=RUN_IN_PROGRESS_STATUSES),
+                name="uniq_migration_run_in_progress",
+                violation_error_message=_(
+                    "A migration of this workspace is already in progress."
+                ),
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["workspace", "created_at"],
+                name="migration_run_ws_created_idx",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.status} migration run of {self.workspace_id}"
+
+    @classmethod
+    def start(cls, workspace, destination, user=None, force=False):
+        """Create the PENDING run of a workspace towards destination.
+
+        A workspace already migrated is not migrated again unless force is
+        set: its succeeded runs stay as history either way.
+
+        Raises ValidationError when the workspace was already migrated and
+        force is not set, or when a run is in progress. Two starts racing
+        past the validation get IntegrityError instead: callers handle both.
+        """
+        if not force and cls.objects.succeeded().filter(workspace=workspace).exists():
+            raise ValidationError(
+                _("This workspace was already migrated."), code="already_migrated"
+            )
+        return cls.objects.create(
+            workspace=workspace,
+            user=user,
+            destination=destination,
+            status=cls.Status.PENDING,
+        )
+
+    def clear(self) -> None:
+        """Hide this run from the workspace, whatever its outcome.
+
+        A cleared run is kept as history.
+        """
+        self.status = self.Status.CLEARED
+        self.save(update_fields=["status", "updated_at"])
+
+    def get_failed_files_csv(self, source_label: str) -> str | None:
+        """Return the CSV of the files this run could not migrate, attached
+        to its e-mail, or None when none failed.
+
+        The raw download exception is left out: it may hold internal URLs and is
+        already in the logs and the integrity report.
+        """
+        rows = [
+            [
+                error["path"],
+                error["name"],
+                f"Récupération depuis {source_label}",
+                f"Le fichier n'a pas pu être récupéré depuis {source_label}",
+                DOWNLOAD_FAILED_CODE,
+            ]
+            for error in self.download_errors
+        ] + [self._upload_error_row(error) for error in self.upload_errors]
+        if not rows:
+            return None
+
+        # BOM and semicolons: what Excel expects to open a French CSV directly.
+        output = io.StringIO()
+        output.write("\ufeff")
+        writer = csv.writer(output, delimiter=";")
+        writer.writerow(FAILED_FILES_CSV_HEADER)
+        writer.writerows(rows)
+        return output.getvalue()
+
+    @staticmethod
+    def _upload_error_row(error: dict) -> list[str]:
+        # Entries recorded before the destination was stored all came from Drive.
+        name = error.get("destination", "drive")
+        try:
+            destination = DestinationRegistry.get(name)
+        except ValueError:
+            # No longer configured: named after its slug rather than failing the
+            # CSV, and with it the mail it is attached to.
+            label, reason = name, f"Fichier refusé par {name}"
+        else:
+            label = destination.label
+            reason = destination.describe_rejection(error["error"])
+        return [
+            error["path"],
+            posixpath.basename(error["path"]),
+            f"Envoi vers {label}",
+            reason,
+            error["error"],
+        ]
+
+
+def prefetch_migration_runs_by_relevance():
+    """Prefetch for a Workspace queryset, read by current_migration_run.
+
+    Workspace.objects.prefetch_related(prefetch_migration_runs_by_relevance())
+    """
+    return models.Prefetch(
+        "migration_runs",
+        queryset=MigrationRun.objects.by_relevance(),
+        to_attr=RUNS_BY_RELEVANCE_ATTR,
+    )
+
+
 class ExtraTaskInfo(models.Model):
     task_result = models.OneToOneField(
         TaskResult,
@@ -372,6 +688,16 @@ class ExtraTaskInfo(models.Model):
     )
 
     workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE)
+
+    # SET_NULL: deleting a run must not delete the task history and its
+    # integrity report.
+    migration_run = models.ForeignKey(
+        "MigrationRun",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="task_infos",
+    )
 
     # Should not be null, but we need to allow it for the initial migration.
     user = models.ForeignKey("User", on_delete=models.CASCADE, null=True, blank=True)
