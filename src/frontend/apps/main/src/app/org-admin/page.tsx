@@ -30,14 +30,13 @@ const AdminPageContent = () => {
     () => (result?.kind === 'ready' ? result.data.organizations : []),
     [result],
   );
-  const { syncing, feedback, dismissFeedback, startSync } = useOrganizationSync(
-    {
+  const { syncing, feedback, dismissFeedback, startSync, reconnect } =
+    useOrganizationSync({
       organizationId: organizationId ?? '',
       organizations,
       refreshContext: refresh,
       onSyncComplete: () => setDataRevision((value) => value + 1),
-    },
-  );
+    });
 
   useEffect(() => {
     if (result?.kind !== 'ready' || !result.data.is_organization_admin) {
@@ -126,6 +125,7 @@ const AdminPageContent = () => {
       syncing={syncing}
       syncFeedback={feedback}
       onDismissSyncFeedback={dismissFeedback}
+      onReconnect={() => void reconnect()}
       dataRevision={dataRevision}
     />
   );

@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- frontend: offer a Resana login from the admin board #350
+
 ### Changed
 
 - backend: check the source token before an organization sync #350

@@ -48,6 +48,7 @@ type Props = {
   syncing: boolean;
   syncFeedback: SyncFeedback;
   onDismissSyncFeedback: () => void;
+  onReconnect: () => void;
   dataRevision: number;
 };
 
@@ -79,6 +80,7 @@ export const AdminBoard = ({
   syncing,
   syncFeedback,
   onDismissSyncFeedback,
+  onReconnect,
   dataRevision,
 }: Props) => {
   const { t, i18n } = useTranslation();
@@ -312,6 +314,19 @@ export const AdminBoard = ({
               {t(
                 'La synchronisation prend plus de temps que prévu. Réessayez dans quelques instants.',
               )}
+              <Button variant="tertiary" onClick={onDismissSyncFeedback}>
+                {t('Fermer')}
+              </Button>
+            </Alert>
+          )}
+          {syncFeedback.kind === 'reconnect' && (
+            <Alert type={VariantType.WARNING}>
+              {t(
+                'Votre session Resana a expiré. Reconnectez-vous pour actualiser les espaces.',
+              )}
+              <Button variant="tertiary" onClick={onReconnect}>
+                {t('Se reconnecter')}
+              </Button>
               <Button variant="tertiary" onClick={onDismissSyncFeedback}>
                 {t('Fermer')}
               </Button>
