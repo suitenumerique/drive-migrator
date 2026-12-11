@@ -87,10 +87,6 @@ class PageWalker:
         return output
 
 
-class OsmoseFailedDownloadException(Exception):
-    pass
-
-
 class OsmoseFileNotFound(FileNotFoundError):
     """Raise for a 404 accepted by OSMOSE_BACKEND_ACCEPT_404, never retried."""
 

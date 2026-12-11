@@ -3,7 +3,6 @@ import re
 import unicodedata
 import urllib.request
 from abc import ABC, abstractmethod
-from enum import Enum
 
 from django.conf import settings
 from django.utils.module_loading import import_string
@@ -21,13 +20,6 @@ def unicode_name(s):
 def remove_nonlatin(s):
     s = (ch for ch in s if unicode_name(ch).startswith(("LATIN", "DIGIT", "SPACE")))
     return "".join(s)
-
-
-class WorkspaceStatusEnum(Enum):
-    NONE = "NONE"
-    PENDING = "PENDING"
-    FAILURE = "FAILURE"
-    SUCCESS = "SUCCESS"
 
 
 class OsmoseWorkspace:
