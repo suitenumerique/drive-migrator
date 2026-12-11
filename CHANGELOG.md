@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Changed
+
+- backend: check the source token before an organization sync #350
+
 ### Fixed
 
 - permission on WorkspacesProcessAPIView: is_authenticated #383
