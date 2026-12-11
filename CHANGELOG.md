@@ -17,6 +17,7 @@ and this project adheres to
 - frontend: remove unused dependencies
 - backend: remove unused Resana error details and retry endpoints
 - backend: remove dead Osmose code
+- backend: remove unused helpers
 
 ## [v0.17.0] - 2026-12-11
 
