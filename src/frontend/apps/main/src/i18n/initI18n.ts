@@ -25,5 +25,3 @@ i18n.on('languageChanged', (lng) => {
     localStorage.setItem(LANGUAGE_LOCAL_STORAGE, lng);
   }
 });
-
-export default i18n;

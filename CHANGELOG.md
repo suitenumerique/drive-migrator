@@ -8,6 +8,17 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Removed
+
+- frontend: remove unused WorkspaceExporting component
+- frontend: remove never rendered components
+- frontend: remove unused modules and helpers
+- frontend: stop exporting symbols used only in their module
+- frontend: remove unused dependencies
+- backend: remove unused Resana error details and retry endpoints
+- backend: remove dead Osmose code
+- backend: remove unused helpers
+
 ## [v0.17.0] - 2026-12-11
 
 ### Added
