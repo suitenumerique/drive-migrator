@@ -19,7 +19,6 @@ from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import HTTPError
 
 from core import factories
-from core.destinations.drive import drive_backend
 from core.destinations.drive.drive_backend import (
     DriveAuthMode,
     DriveTokenExpired,
@@ -238,7 +237,7 @@ def test_exchange_failures_are_mapped_and_store_nothing(
     user = _make_user()
 
     with (
-        patch.object(drive_backend, "logger") as mock_logger,
+        patch("core.menshen.logger") as mock_logger,
         pytest.raises(expected) as exc_info,
     ):
         DriveUserExchangedTokenBackend(user).exchange()
@@ -247,8 +246,9 @@ def test_exchange_failures_are_mapped_and_store_nothing(
     user.refresh_from_db()
     assert user.drive_exchanged_token == ""
     assert user.drive_exchanged_token_expires_at is None
-    assert mock_logger.warning.call_args.args[0] == (
-        "Drive (Menshen) token exchange failed for user %s: %s"
+    message, *args = mock_logger.warning.call_args.args
+    assert message % tuple(args) == (
+        f"Drive (Menshen) token exchange failed for user {user.id}: {args[-1]}"
     )
     if expected is HTTPError:
         assert exc_info.value.response.status_code == response["status"]
