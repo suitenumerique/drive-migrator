@@ -8,6 +8,8 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [v0.17.0] - 2026-12-11
+
 ### Added
 
 - backend: mail the user to log in again when a token stops a migration #361
@@ -279,7 +281,8 @@ and this project adheres to
 
 - delete unused var in Makefile
 
-[unreleased]: https://github.com/suitenumerique/drive-migrator/compare/v0.16.1...main
+[unreleased]: https://github.com/suitenumerique/drive-migrator/compare/v0.17.0...main
+[v0.17.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.17.0
 [v0.16.1]: https://github.com/suitenumerique/drive-migrator/releases/v0.16.1
 [v0.16.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.16.0
 [v0.15.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.15.0
