@@ -1,4 +1,5 @@
 import os
+from enum import StrEnum
 
 from django.conf import settings
 from django.db import DatabaseError
@@ -19,6 +20,7 @@ from core.backends.source import (
     SourceTokenExpired,
     truncate_folder_files,
 )
+from core.destinations.drive.drive_backend import DriveTokenExpired
 from core.mails_manager import MailsManager
 from core.models import ExtraTaskInfo, User, Workspace
 from core.processing.folder_creator import FolderCreator
@@ -26,11 +28,33 @@ from core.processing.folder_helper import ArchiveManager
 from core.processing.integrity import IntegrityTracker, Stage
 from core.processing.rejected_files import RejectedFilesArchive
 from core.processing.token_status import log_token_status
+from core.sources.resana.token_manager import ResanaTokenExpired
 from core.utils import get_dir_size, sizeof_fmt
 
 from main.celery_app import app
 
 logger = structlog.get_logger(__name__)
+
+
+class FailureReason(StrEnum):
+    """Failures the user can fix alone, after which the run can be relaunched."""
+
+    RESANA_TOKEN_ERROR = "resana_token_error"  # noqa: S105
+    DRIVE_TOKEN_ERROR = "drive_token_error"  # noqa: S105
+
+
+def get_retryable_failure_reason(exception, workspace) -> FailureReason | None:
+    """Why a run failed, when logging in again is enough to relaunch it.
+
+    None once a folder was created on Drive: relaunching would duplicate it.
+    """
+    if workspace.has_drive_folder():
+        return None
+    if isinstance(exception, ResanaTokenExpired):
+        return FailureReason.RESANA_TOKEN_ERROR
+    if isinstance(exception, DriveTokenExpired):
+        return FailureReason.DRIVE_TOKEN_ERROR
+    return None
 
 
 def _notify_removed_folder_permissions(user, workspace) -> None:
@@ -148,35 +172,48 @@ def debug_folder(folder: SourceFolder):
     aux(folder)
 
 
-def capture_migration_finished(extra_task: ExtraTaskInfo, status: str):
-    workspace = extra_task.workspace
-    integrity_summary = extra_task.integrity_report.get("summary", {})
+def capture_migration_finished(
+    extra_task: ExtraTaskInfo, status: str, properties: dict | None = None
+):
+    """Send migration_finished, with the run's properties read now unless given.
+
+    The workspaces counts are always read now, from the saved statuses.
+    """
+    if properties is None:
+        properties = migration_finished_properties(extra_task, status)
     posthog_capture(
         "migration_finished",
         extra_task.user,
-        {
-            "status": status,
-            "is_truncated": workspace.is_truncated,
-            "download_errors_count": len(workspace.download_errors),
-            "upload_errors_count": len(workspace.upload_errors),
-            "integrity_check_passed": extra_task.has_integrity_check_passed,
-            "has_integrity_check_passed": extra_task.has_integrity_check_passed,
-            "migrated_files_count": integrity_summary.get("migrated_files_count"),
-            "source_files_count": integrity_summary.get("source_files_count"),
-            "analysis_unfinished_count": (
-                integrity_summary.get("stages", {}).get(Stage.ANALYSIS_UNFINISHED, 0)
-                if integrity_summary
-                else None
-            ),
-            "duration_seconds": (
-                timezone.now() - extra_task.task_result.date_created
-            ).total_seconds(),
-            "$set": workspaces_counts(extra_task.user),
-            # Called before cleanup_workspace_dir, the local folder still exists.
-            **local_files_stats(FolderCreator().get_workspace_path(workspace)),
-        },
-        workspace=workspace,
+        {**properties, "$set": workspaces_counts(extra_task.user)},
+        workspace=extra_task.workspace,
     )
+
+
+def migration_finished_properties(extra_task: ExtraTaskInfo, status: str) -> dict:
+    """The run's migration_finished properties: read before the local folder is
+    deleted and the file errors are reset."""
+    workspace = extra_task.workspace
+    integrity_summary = extra_task.integrity_report.get("summary", {})
+    return {
+        "status": status,
+        "is_truncated": workspace.is_truncated,
+        "download_errors_count": len(workspace.download_errors),
+        "upload_errors_count": len(workspace.upload_errors),
+        "integrity_check_passed": extra_task.has_integrity_check_passed,
+        "has_integrity_check_passed": extra_task.has_integrity_check_passed,
+        "migrated_files_count": integrity_summary.get("migrated_files_count"),
+        "source_files_count": integrity_summary.get("source_files_count"),
+        "analysis_unfinished_count": (
+            integrity_summary.get("stages", {}).get(Stage.ANALYSIS_UNFINISHED, 0)
+            if integrity_summary
+            else None
+        ),
+        "duration_seconds": (
+            timezone.now() - extra_task.task_result.date_created
+        ).total_seconds(),
+        # Called before cleanup_workspace_dir, the local folder still exists.
+        **local_files_stats(FolderCreator().get_workspace_path(workspace)),
+    }
 
 
 @app.task(bind=True)
@@ -345,18 +382,32 @@ def task_failure(sender=None, **kwargs):
     if extra_task is None:
         return
     workspace = extra_task.workspace
+    exception = kwargs.get("exception")
+    reason = get_retryable_failure_reason(exception, workspace)
+    pending = [
+        dest_name
+        for dest_name, status in workspace.destination_statuses.items()
+        if status == Workspace.Status.PENDING
+    ]
 
-    for dest_name, status in workspace.destination_statuses.items():
-        if status == Workspace.Status.PENDING:
+    if reason is None:
+        for dest_name in pending:
             workspace.set_destination_status(dest_name, Workspace.Status.FAILURE)
-    workspace.save()
-    capture_migration_finished(extra_task, "failure")
-
-    cleanup_workspace_dir(workspace)
+        workspace.save()
+        capture_migration_finished(extra_task, "failure")
+        cleanup_workspace_dir(workspace)
+    else:
+        # Read first: the cleanup deletes the local files and the reset the errors.
+        properties = migration_finished_properties(extra_task, "failure")
+        # Before the reset: a relaunch must not find its local folder deleted.
+        cleanup_workspace_dir(workspace)
+        workspace.reset_for_retry(pending)
+        # After the reset, so the workspace counts as not migrated.
+        capture_migration_finished(extra_task, "failure", properties)
 
     mail_manager = MailsManager()
     mail_manager.send_fail_mail(
         extra_task.user,
         workspace,
-        source_token_expired=isinstance(kwargs.get("exception"), SourceTokenExpired),
+        source_token_expired=isinstance(exception, SourceTokenExpired),
     )

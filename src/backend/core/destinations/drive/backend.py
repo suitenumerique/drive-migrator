@@ -123,6 +123,8 @@ class DriveDestinationBackend(AbstractDestinationBackend):
         root_id = root["id"]
         self._upload_log.root_id = root_id
         workspace.set_destination_metadata("drive", {"workspace_id": root_id})
+        # Saved at once: a failed run must know whether it left a folder on Drive.
+        workspace.save(update_fields=["destination_metadata"])
 
         csv_path = self._write_users_csv(workspace, local_folder_path)
         try:

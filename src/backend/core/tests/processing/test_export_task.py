@@ -745,13 +745,14 @@ def test_task_failure_handler_sends_fail_mail():
 
 
 def test_task_failure_handler_asks_to_log_in_again_on_expired_source_token():
-    """A run that failed on an expired source token tells the user to log in
-    to the source again before relaunching."""
+    """A run that failed on an expired source token once its Drive folder was
+    created sends the fail mail, telling the user to log in to the source again."""
     mock_sender = MagicMock()
     mock_sender.request.id = "task-id-4"
     mock_extra_task = MagicMock(spec=ExtraTaskInfo)
     mock_workspace = MagicMock(spec=Workspace)
     mock_workspace.destination_statuses = {}
+    mock_workspace.has_drive_folder.return_value = True
     mock_extra_task.workspace = mock_workspace
 
     with (

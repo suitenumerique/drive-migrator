@@ -270,6 +270,31 @@ class Workspace(BaseModel):
     def set_destination_metadata(self, destination_name: str, data: dict) -> None:
         self.destination_metadata[destination_name] = data
 
+    def has_drive_folder(self) -> bool:
+        """Whether a run created this workspace's root folder on Drive."""
+        return bool(self.get_destination_metadata("drive").get("workspace_id"))
+
+    def reset_for_retry(self, destination_names: list[str]) -> None:
+        """Bring a failed run back to a workspace never migrated, so that the
+        user can launch it again: its destinations and file errors.
+
+        The starter is kept for support, the next launch replaces it. Only these
+        fields are saved, not to overwrite what a sync changed meanwhile.
+        """
+        for name in destination_names:
+            self.destination_statuses[name] = Workspace.Status.NONE
+        self.sync_status()
+        self.download_errors = []
+        self.upload_errors = []
+        self.save(
+            update_fields=[
+                "destination_statuses",
+                "status",
+                "download_errors",
+                "upload_errors",
+            ]
+        )
+
     def reset_migration_errors(self) -> None:
         """Clear the file errors of a previous run, so its mails do not report them."""
         self.download_errors = []
