@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Removed
+
+- frontend: remove unused WorkspaceExporting component
+
 ## [v0.17.0] - 2026-12-11
 
 ### Added
