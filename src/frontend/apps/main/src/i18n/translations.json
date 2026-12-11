@@ -86,7 +86,8 @@
       "api_errors.WorkspaceNotResumable": "This migration cannot be resumed.",
       "api_errors.WorkspaceAlreadyExporting": "A migration of this space is already in progress",
       "api_errors.FeatureNotEnabled": "This feature is not enabled for your account.",
-      "Votre session Resana a expiré. Reconnectez-vous pour actualiser les espaces.": "Your Resana session has expired. Log in again to refresh the spaces."
+      "Votre session Resana a expiré. Reconnectez-vous pour actualiser les espaces.": "Your Resana session has expired. Log in again to refresh the spaces.",
+      "La connexion à Resana n'a pas abouti. Veuillez réessayer.": "The Resana login did not complete. Please try again."
     }
   },
   "fr": {
@@ -188,7 +189,8 @@
       "api_errors.FeatureNotEnabled": "Cette fonctionnalité n'est pas activée pour votre compte.",
       "Seule une migration vers Fichiers peut être reprise.": "Seule une migration vers Fichiers peut être reprise.",
       "Seule la personne qui a lancé la migration peut la reprendre.": "Seule la personne qui a lancé la migration peut la reprendre.",
-      "Votre session Resana a expiré. Reconnectez-vous pour actualiser les espaces.": "Votre session Resana a expiré. Reconnectez-vous pour actualiser les espaces."
+      "Votre session Resana a expiré. Reconnectez-vous pour actualiser les espaces.": "Votre session Resana a expiré. Reconnectez-vous pour actualiser les espaces.",
+      "La connexion à Resana n'a pas abouti. Veuillez réessayer.": "La connexion à Resana n'a pas abouti. Veuillez réessayer."
     }
   }
 }

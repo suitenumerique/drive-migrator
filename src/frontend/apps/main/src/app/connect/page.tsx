@@ -20,6 +20,7 @@ import { login, logout, useAuth } from '@/core/auth/Auth';
 import {
   MIGRATION_TARGET_STORAGE_KEY,
   MigrationTarget,
+  RESANA_RETURN_STORAGE_KEY,
   getConnectPath,
   getMigrationDestination,
   isMigrationTarget,
@@ -290,6 +291,9 @@ function ConnectPageContent() {
       return;
     }
     setIsResanaConnecting(true);
+    // Left behind by an admin login abandoned on Keycloak: this login comes
+    // back to /connect, not to the admin page.
+    sessionStorage.removeItem(RESANA_RETURN_STORAGE_KEY);
     try {
       const response = await fetchApi('resana/auth/connect', undefined, {
         closableError: true,

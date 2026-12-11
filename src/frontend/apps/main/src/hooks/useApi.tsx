@@ -9,7 +9,11 @@ import { useTranslation } from 'react-i18next';
 
 import { fetchAPI, fetchAPIOptions } from '@/api/fetchApi';
 import { login } from '@/core/auth/Auth';
-import { reconnectToResana } from '@/core/migrationTarget';
+import {
+  MIGRATION_TARGET_STORAGE_KEY,
+  getConnectPath,
+  isMigrationTarget,
+} from '@/core/migrationTarget';
 
 const GENERIC_API_ERROR = 'generic_api_error';
 const DRIVE_TOKEN_REQUIRED = 'DriveTokenRequired';
@@ -20,7 +24,11 @@ const reloginRedirect = (errorName: string) => {
     return () => login(`${window.location.pathname}${window.location.search}`);
   }
   if (errorName === RESANA_TOKEN_REQUIRED) {
-    return reconnectToResana;
+    return () => {
+      const stored = sessionStorage.getItem(MIGRATION_TARGET_STORAGE_KEY);
+      const target = isMigrationTarget(stored) ? stored : 'lasuite-fichiers';
+      window.location.replace(getConnectPath(target));
+    };
   }
   return null;
 };

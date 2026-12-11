@@ -2,11 +2,13 @@ import { act, renderHook } from '@testing-library/react';
 
 import { fetchAPI } from '@/api/fetchApi';
 import { RESANA_RETURN_STORAGE_KEY } from '@/core/migrationTarget';
+import { redirectTo } from '@/core/navigation';
 import { AdminOrganization } from '@/hooks/useAdminContext';
 
 import { useOrganizationSync } from '../useOrganizationSync';
 
 jest.mock('@/api/fetchApi', () => ({ fetchAPI: jest.fn() }));
+jest.mock('@/core/navigation', () => ({ redirectTo: jest.fn() }));
 
 const mockFetchAPI = fetchAPI as jest.MockedFunction<typeof fetchAPI>;
 
@@ -361,6 +363,56 @@ describe('useOrganizationSync', () => {
     expect(result.current.feedback).toEqual({ kind: 'reconnect' });
     expect(result.current.syncing).toBe(false);
     expect(refreshContext).not.toHaveBeenCalled();
+  });
+
+  it('stores the return path before it opens the Resana login', async () => {
+    window.history.replaceState(null, '', '/org-admin/?organization=org-a');
+    let storedAtFetch: string | null = null;
+    mockFetchAPI.mockImplementationOnce(() => {
+      storedAtFetch = sessionStorage.getItem(RESANA_RETURN_STORAGE_KEY);
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve({ authorize_url: 'https://keycloak.example/auth' }),
+      } as Response);
+    });
+    const { result } = renderHook(() =>
+      useOrganizationSync({
+        organizationId: 'org-a',
+        organizations,
+        refreshContext: jest.fn().mockResolvedValue(ready),
+        onSyncComplete: jest.fn(),
+      }),
+    );
+
+    await act(async () => {
+      await result.current.reconnect();
+    });
+
+    expect(storedAtFetch).toBe('/org-admin/?organization=org-a');
+    expect(redirectTo).toHaveBeenCalledWith('https://keycloak.example/auth');
+    sessionStorage.clear();
+  });
+
+  it('reports a failed Resana login', () => {
+    const { result } = renderHook(() =>
+      useOrganizationSync({
+        organizationId: 'org-a',
+        organizations,
+        refreshContext: jest.fn().mockResolvedValue(ready),
+        onSyncComplete: jest.fn(),
+      }),
+    );
+
+    act(() => {
+      result.current.reportResanaLoginFailure();
+    });
+
+    expect(result.current.feedback).toEqual({
+      kind: 'error',
+      messageKey: "La connexion à Resana n'a pas abouti. Veuillez réessayer.",
+    });
   });
 
   it('keeps no return path when the Resana login cannot start', async () => {

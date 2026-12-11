@@ -16,13 +16,6 @@ export const needsProConnect = (target: MigrationTarget) =>
 export const getConnectPath = (target: MigrationTarget) =>
   `/connect?target=${target}`;
 
-/** Send the user to the Resana login of the migration target they chose. */
-export const reconnectToResana = () => {
-  const stored = sessionStorage.getItem(MIGRATION_TARGET_STORAGE_KEY);
-  const target = isMigrationTarget(stored) ? stored : 'lasuite-fichiers';
-  window.location.replace(getConnectPath(target));
-};
-
 /** The stored return path of the Resana login, cleared once read. */
 export const takeResanaReturnPath = (): string | null => {
   const path = sessionStorage.getItem(RESANA_RETURN_STORAGE_KEY);

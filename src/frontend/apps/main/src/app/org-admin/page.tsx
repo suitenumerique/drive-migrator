@@ -30,13 +30,31 @@ const AdminPageContent = () => {
     () => (result?.kind === 'ready' ? result.data.organizations : []),
     [result],
   );
-  const { syncing, feedback, dismissFeedback, startSync, reconnect } =
-    useOrganizationSync({
-      organizationId: organizationId ?? '',
-      organizations,
-      refreshContext: refresh,
-      onSyncComplete: () => setDataRevision((value) => value + 1),
-    });
+  const {
+    syncing,
+    feedback,
+    dismissFeedback,
+    startSync,
+    reconnect,
+    reportResanaLoginFailure,
+  } = useOrganizationSync({
+    organizationId: organizationId ?? '',
+    organizations,
+    refreshContext: refresh,
+    onSyncComplete: () => setDataRevision((value) => value + 1),
+  });
+
+  // Set by /connect-resana when the login started by reconnect failed.
+  const resanaLoginFailed = params.get('resana_error') === '1';
+  useEffect(() => {
+    if (!resanaLoginFailed) {
+      return;
+    }
+    reportResanaLoginFailure();
+    const next = new URLSearchParams(params.toString());
+    next.delete('resana_error');
+    router.replace(`/org-admin/?${next.toString()}`);
+  }, [params, reportResanaLoginFailure, resanaLoginFailed, router]);
 
   useEffect(() => {
     if (result?.kind !== 'ready' || !result.data.is_organization_admin) {

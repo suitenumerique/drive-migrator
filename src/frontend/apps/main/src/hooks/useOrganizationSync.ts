@@ -3,12 +3,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchAPI } from '@/api/fetchApi';
 import { lastSyncAdvanced } from '@/app/org-admin/sync';
 import { RESANA_RETURN_STORAGE_KEY } from '@/core/migrationTarget';
+import { redirectTo } from '@/core/navigation';
 import { AdminContextResult, AdminOrganization } from '@/hooks/useAdminContext';
 
 const POLL_MS = 5000;
 const UNAVAILABLE =
   'Le service est momentanément indisponible, veuillez réessayer dans quelques instants.';
 const SYNC_FAILED = "L'actualisation a échoué. Veuillez réessayer.";
+const RESANA_LOGIN_FAILED =
+  "La connexion à Resana n'a pas abouti. Veuillez réessayer.";
 
 type SyncState = 'pending' | 'success' | 'failure';
 
@@ -231,7 +234,7 @@ export function useOrganizationSync({
       });
       if (response.ok) {
         const body = (await response.json()) as { authorize_url: string };
-        window.location.replace(body.authorize_url);
+        redirectTo(body.authorize_url);
         return;
       }
     } catch {
@@ -241,11 +244,17 @@ export function useOrganizationSync({
     setFeedback({ kind: 'error', messageKey: UNAVAILABLE });
   }, []);
 
+  // The Resana login started by reconnect came back with an error.
+  const reportResanaLoginFailure = useCallback(() => {
+    setFeedback({ kind: 'error', messageKey: RESANA_LOGIN_FAILED });
+  }, []);
+
   return {
     syncing: feedback.kind === 'syncing',
     feedback,
     dismissFeedback: () => setFeedback({ kind: 'idle' }),
     startSync,
     reconnect,
+    reportResanaLoginFailure,
   };
 }
