@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- frontend: added search functionality to the organization select menu in the admin area
+
 ## [v0.17.0] - 2026-12-11
 
 ### Added
