@@ -307,6 +307,10 @@
 
   &--organization {
     width: 16rem;
+
+    .c__select__inner__value input {
+      width: 100%;
+    }
   }
 
   &--page-size {

@@ -346,6 +346,7 @@ export const AdminBoard = ({
                 value: item.id,
                 label: item.name,
               }))}
+              searchable
               onChange={(event) => {
                 const id = event.target.value;
                 if (typeof id === 'string' && id) {
