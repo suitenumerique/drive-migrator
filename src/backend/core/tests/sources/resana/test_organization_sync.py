@@ -1,8 +1,9 @@
 """Portal organization calls and the tasks that store them."""
 
+import threading
 from unittest.mock import MagicMock, patch
 
-from django.db import connection, transaction
+from django.db import DatabaseError, connection, transaction
 
 import pytest
 import requests
@@ -749,3 +750,186 @@ def test_org_sync_links_no_ged_row_when_the_match_is_unsure(
     ged.refresh_from_db()
     assert ged.portal_id is None
     assert Workspace.objects.filter(source_id="portal:4521").exists()
+
+
+def _locked_elsewhere(organization_pk) -> bool:
+    """True when another transaction holds the row lock of this organization."""
+    result = {}
+
+    def probe():
+        try:
+            with transaction.atomic():
+                list(
+                    Organization.objects.select_for_update(nowait=True).filter(
+                        pk=organization_pk
+                    )
+                )
+            result["locked"] = False
+        except DatabaseError:
+            result["locked"] = True
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=probe)
+    thread.start()
+    thread.join()
+    return result["locked"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_org_sync_locks_a_merged_row_named_by_its_portal_id(monkeypatch, settings):
+    """A refresh queued under the portal id holds the lock of the merged row."""
+    organization = OrganizationFactory(source_id="03-01-abc", portal_id="12")
+    locked = []
+    upsert = ResanaSourceBackend.upsert_organization_workspace
+
+    def checked_upsert(self, org, source_ws):
+        locked.append(_locked_elsewhere(organization.pk))
+        return upsert(self, org, source_ws)
+
+    monkeypatch.setattr(
+        ResanaSourceBackend, "upsert_organization_workspace", checked_upsert
+    )
+
+    _sync_organization(monkeypatch, settings, [{"id": "4521", "nom": "Shared"}])
+
+    assert locked == [True]
+    assert Organization.objects.count() == 1
+    assert Workspace.objects.get(portal_id="4521").organization == organization
+
+
+@pytest.mark.django_db(transaction=True)
+def test_animator_sync_locks_the_organization_before_the_space(monkeypatch, settings):
+    """The organization is locked before the space lock, as in the org refresh.
+
+    The other order deadlocks with a refresh of the same organization.
+    """
+    settings.SOURCE_BACKEND = RESANA_LISTING_PATH
+    portal = OrganizationFactory(source_id="12", portal_id="12")
+    WorkspaceFactory(
+        source_id="02-01-abc",
+        portal_id="4521",
+        source_type="resana",
+        organization=portal,
+    )
+    _ResanaListing.listing = [
+        SourceWorkspace(
+            id="02-01-abc",
+            title="Shared",
+            portal_id="4521",
+            organization_id="03-01-abc",
+        )
+    ]
+    locked = []
+    real = canonical_portal_workspace
+
+    def checked(portal_id, ged_uuid):
+        locked.append(_locked_elsewhere(portal.pk))
+        return real(portal_id, ged_uuid)
+
+    monkeypatch.setattr(
+        "core.sources.resana.backend.canonical_portal_workspace", checked
+    )
+
+    SourceManager().synchronize(UserFactory())
+
+    assert locked == [True]
+
+
+def test_animator_sync_gives_the_ged_id_of_a_shared_space(settings):
+    """A space linked by the org sync pairs its portal and GED organization ids.
+
+    The GED payload carries no name: the pair does not need one.
+    """
+    settings.SOURCE_BACKEND = RESANA_LISTING_PATH
+    portal = OrganizationFactory(source_id="12", portal_id="12", name="Mairie")
+    space = WorkspaceFactory(
+        source_id="02-01-abc",
+        portal_id="4521",
+        source_type="resana",
+        organization=portal,
+    )
+    _ResanaListing.listing = [
+        SourceWorkspace(
+            id="02-01-abc",
+            title="Shared",
+            portal_id="4521",
+            organization_id="03-01-abc",
+        )
+    ]
+
+    SourceManager().synchronize(UserFactory())
+
+    portal.refresh_from_db()
+    space.refresh_from_db()
+    assert list(Organization.objects.all()) == [portal]
+    assert portal.source_id == "03-01-abc"
+    assert portal.portal_id == "12"
+    assert portal.name == "Mairie"
+    assert space.organization == portal
+
+
+def test_animator_sync_merges_the_portal_row_into_the_ged_row(settings):
+    """A GED row stored first takes the portal id, admins and spaces of its pair."""
+    settings.SOURCE_BACKEND = RESANA_LISTING_PATH
+    admin = UserFactory()
+    ged = OrganizationFactory(source_id="03-01-abc", portal_id=None, name="GED")
+    ged_only = WorkspaceFactory(source_id="02-01-ged", organization=ged)
+    portal = OrganizationFactory(source_id="12", portal_id="12", name="Mairie")
+    portal.admins.add(admin)
+    shared = WorkspaceFactory(
+        source_id="02-01-abc",
+        portal_id="4521",
+        source_type="resana",
+        organization=portal,
+    )
+    portal_only = WorkspaceFactory(source_id="portal:4522", organization=portal)
+    _ResanaListing.listing = [
+        SourceWorkspace(
+            id="02-01-abc",
+            title="Shared",
+            portal_id="4521",
+            organization_id="03-01-abc",
+        )
+    ]
+
+    SourceManager().synchronize(UserFactory())
+
+    assert list(Organization.objects.all()) == [ged]
+    ged.refresh_from_db()
+    assert ged.portal_id == "12"
+    assert ged.name == "Mairie"
+    assert list(ged.admins.all()) == [admin]
+    for space in (ged_only, shared, portal_only):
+        space.refresh_from_db()
+        assert space.organization == ged
+
+
+def test_animator_sync_pairs_homonyms_by_their_shared_space(settings):
+    """Two licences of one name: each GED id goes to the licence of its space."""
+    settings.SOURCE_BACKEND = RESANA_LISTING_PATH
+    licence_a = OrganizationFactory(source_id="12", portal_id="12", name="Mairie")
+    licence_b = OrganizationFactory(source_id="13", portal_id="13", name="Mairie")
+    WorkspaceFactory(
+        source_id="02-01-b",
+        portal_id="4600",
+        source_type="resana",
+        organization=licence_b,
+    )
+    _ResanaListing.listing = [
+        SourceWorkspace(
+            id="02-01-b",
+            title="Of B",
+            portal_id="4600",
+            organization_id="03-01-b",
+            organization_name="Mairie",
+        )
+    ]
+
+    SourceManager().synchronize(UserFactory())
+
+    licence_a.refresh_from_db()
+    licence_b.refresh_from_db()
+    assert licence_a.source_id == "12"
+    assert licence_b.source_id == "03-01-b"
+    assert Organization.objects.count() == 2

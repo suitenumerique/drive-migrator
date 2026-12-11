@@ -137,7 +137,7 @@ def test_synchronize_creates_the_organization_when_the_source_names_it():
 @pytest.mark.django_db
 @override_settings(SOURCE_BACKEND=ORG_SOURCE_PATH)
 def test_synchronize_keeps_the_organization_set_by_the_org_sync():
-    """A GED organization id does not replace a link stored from the portal."""
+    """The space stays on the portal row, which takes the GED id of its pair."""
     user = UserFactory()
     portal_organization = OrganizationFactory(source_id="42", portal_id="42")
     workspace = Workspace.objects.create(
@@ -150,7 +150,9 @@ def test_synchronize_keeps_the_organization_set_by_the_org_sync():
     SourceManager().synchronize(user)
 
     workspace.refresh_from_db()
+    portal_organization.refresh_from_db()
     assert workspace.organization == portal_organization
+    assert portal_organization.source_id == "12"
 
 
 class _AdminOrgSource(AbstractSourceBackend):
