@@ -18,6 +18,10 @@ and this project adheres to
 
 - backend: check a Resana folder droit is gone after releasing it
 
+### Removed
+
+- frontend: remove unused WorkspaceExporting component
+
 ## [v0.17.0] - 2026-12-11
 
 ### Added

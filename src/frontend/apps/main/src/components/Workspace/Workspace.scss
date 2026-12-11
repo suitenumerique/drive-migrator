@@ -30,12 +30,6 @@
     }
   }
 
-  &--exporting {
-    @media (max-width: var(--c--globals--breakpoints--md)) {
-      flex-direction: column;
-    }
-  }
-
   &__switches {
     display: flex;
     gap: 1rem;
@@ -44,41 +38,5 @@
   &__error {
     text-align: right;
     margin-top: 0.5rem;
-  }
-
-  &__status {
-    flex-grow: 1;
-    display: flex;
-    justify-content: flex-end;
-    gap: 2rem;
-
-    @media (max-width: var(--c--globals--breakpoints--md)) {
-      flex-direction: column;
-      gap: 0;
-    }
-
-    &__unit {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      font-weight: 500;
-    }
-  }
-
-  &__resana-error__details {
-    padding: 1rem 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-
-    &__row {
-      &__name {
-        font-weight: bold;
-      }
-
-      &__logs {
-        font-style: italic;
-      }
-    }
   }
 }
