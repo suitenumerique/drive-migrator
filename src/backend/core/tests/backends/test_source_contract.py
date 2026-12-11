@@ -55,7 +55,7 @@ def test_prepare_export_default_is_noop():
         def get_workspaces(self, user):
             return []
 
-        def get_workspace_structure(self, workspace):
+        def get_workspace_structure(self, run):
             return SourceFolder(name="root")
 
         def download_file(self, file, destination_path):
@@ -63,7 +63,7 @@ def test_prepare_export_default_is_noop():
 
     backend = MinimalSource()
     # Must not raise — default implementation is a no-op
-    backend.prepare_export(workspace=None, local_folder_path="/tmp")
+    backend.prepare_export(run=None, local_folder_path="/tmp")
 
 
 def test_resana_source_backend_is_concrete_implementation():
@@ -89,7 +89,7 @@ def test_subclass_without_source_type_raises():
             def get_workspaces(self, user):
                 return []
 
-            def get_workspace_structure(self, workspace):
+            def get_workspace_structure(self, run):
                 return SourceFolder(name="root")
 
             def download_file(self, file, destination_path):
@@ -106,7 +106,7 @@ def test_subclass_without_label_raises():
             def get_workspaces(self, user):
                 return []
 
-            def get_workspace_structure(self, workspace):
+            def get_workspace_structure(self, run):
                 return SourceFolder(name="root")
 
             def download_file(self, file, destination_path):

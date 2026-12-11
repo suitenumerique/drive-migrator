@@ -11,7 +11,7 @@ from celery.utils.log import get_task_logger
 
 from core.backends.destination import DestinationRegistry
 from core.backends.source import SourceManager
-from core.models import Workspace
+from core.models import MigrationRun
 from core.processing.rejected_files import REJECTED_FILES_S3_KEY
 
 logger = get_task_logger(__name__)
@@ -32,9 +32,9 @@ class MailsManager:
         return [user.email]
 
     def send_migration_mail(
-        self, user, workspace: Workspace, template_name: str, context: dict
+        self, user, run: MigrationRun, template_name: str, context: dict
     ):
-        """Render and send a migration-related email.
+        """Render and send an email about run, a migration of a workspace.
 
         `template_name` selects mail/html/{template_name}.html and
         mail/text/{template_name}.txt. `context` must include a "title" key
@@ -43,6 +43,7 @@ class MailsManager:
         the render/send boilerplate.
         """
         title = context["title"]
+        workspace = run.workspace
         logger.info(f"Sending '{template_name}' mail to {user.email}")
         source_label = SourceManager().get_backend().label
         template_vars = {
@@ -50,9 +51,8 @@ class MailsManager:
             "email": user.email,
             "workspace_name": workspace.title,
             "source_label": source_label,
-            "failed_files_count": len(workspace.download_errors)
-            + len(workspace.upload_errors),
-            "rejected_files_links": self._rejected_files_links(workspace),
+            "failed_files_count": len(run.download_errors) + len(run.upload_errors),
+            "rejected_files_links": self._rejected_files_links(run),
             **context,
         }
         msg_html = render_to_string(f"mail/html/{template_name}.html", template_vars)
@@ -64,7 +64,7 @@ class MailsManager:
             self.get_recipients(user),
         )
         message.attach_alternative(msg_html, "text/html")
-        if failed_files_csv := workspace.get_failed_files_csv(source_label):
+        if failed_files_csv := run.get_failed_files_csv(source_label):
             message.attach(
                 # pylint: disable-next=fixme
                 # TODO: French only until the backend ships translations (.po).
@@ -75,26 +75,29 @@ class MailsManager:
         message.send(fail_silently=False)
 
     @staticmethod
-    def _rejected_files_links(workspace: Workspace) -> list[dict]:
-        """Link the frontend page downloading each destination's zip of refused
-        files: it fetches a short-lived S3 URL once the user is authenticated."""
+    def _rejected_files_links(run: MigrationRun) -> list[dict]:
+        """Link the frontend page downloading the zip of the files the
+        destination of run refused: it fetches a short-lived S3 URL once the
+        user is authenticated."""
+        if not run.destination_metadata.get(REJECTED_FILES_S3_KEY):
+            return []
         return [
             {
-                "label": _destination_label(name),
+                "label": _destination_label(run.destination),
                 "url": f"{settings.LOGIN_REDIRECT_URL}/download-rejected-files/?"
-                + urlencode({"workspaceId": workspace.id, "destination": name}),
+                + urlencode(
+                    {"workspaceId": run.workspace_id, "destination": run.destination}
+                ),
             }
-            for name, metadata in workspace.destination_metadata.items()
-            if metadata.get(REJECTED_FILES_S3_KEY)
         ]
 
     def send_fail_mail(
-        self, user, workspace: Workspace, source_token_expired: bool = False
+        self, user, run: MigrationRun, source_token_expired: bool = False
     ):
-        title = _(f"Migration ou export l'espace {workspace.title} échoué")
+        title = _(f"Migration ou export l'espace {run.workspace.title} échoué")
         self.send_migration_mail(
             user,
-            workspace,
+            run,
             "fail",
             {"title": title, "source_token_expired": source_token_expired},
         )

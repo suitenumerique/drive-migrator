@@ -13,8 +13,14 @@ import pytest
 from django_celery_results.models import TaskResult
 
 from core.admin import TaskResultListAdmin, UserAdmin, WorkspaceAdmin
-from core.factories import UserFactory, WorkspaceFactory
-from core.models import ExtraTaskInfo, ResanaEmailMapping, User, Workspace
+from core.factories import MigrationRunFactory, UserFactory, WorkspaceFactory
+from core.models import (
+    ExtraTaskInfo,
+    MigrationRun,
+    ResanaEmailMapping,
+    User,
+    Workspace,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -346,3 +352,76 @@ def test_workspace_export_as_csv_writes_one_line_per_workspace():
         ],
         ["", "", "Orphan", "", "", "NONE", "NONE", "NONE", ""],
     ]
+
+
+def _retry_request():
+    request = RequestFactory().post("/", {"_retry-failed": "1"})
+    request.session = {}
+    request._messages = FallbackStorage(request)  # pylint: disable=protected-access
+    return request
+
+
+def test_workspace_retry_failed_queues_the_failed_run_again(monkeypatch):
+    """Retrying a failed workspace sets its failed run back to PENDING and
+    queues it again, without creating another run."""
+    pushed = []
+    monkeypatch.setattr("core.admin.push_workspace_task", pushed.append)
+    failed = MigrationRunFactory(
+        destination="drive", status=MigrationRun.Status.FAILURE
+    )
+
+    WorkspaceAdmin(Workspace, admin.site).response_change(
+        _retry_request(), failed.workspace
+    )
+
+    failed.refresh_from_db()
+    assert pushed == [failed]
+    assert failed.status == MigrationRun.Status.PENDING
+    assert MigrationRun.objects.count() == 1
+
+
+def test_workspace_retry_failed_queues_a_run_once_when_clicked_twice(monkeypatch):
+    """A second retry that still read the run as FAILURE, before the first one
+    switched it, queues nothing."""
+    pushed = []
+    monkeypatch.setattr("core.admin.push_workspace_task", pushed.append)
+    failed = MigrationRunFactory(
+        destination="drive", status=MigrationRun.Status.FAILURE
+    )
+    workspace = failed.workspace
+    stale = MigrationRun.objects.get(id=failed.id)
+    model_admin = WorkspaceAdmin(Workspace, admin.site)
+    model_admin.response_change(_retry_request(), workspace)
+
+    monkeypatch.setattr(workspace, "current_migration_run", lambda: stale)
+    model_admin.response_change(_retry_request(), workspace)
+
+    assert len(pushed) == 1
+    failed.refresh_from_db()
+    assert failed.status == MigrationRun.Status.PENDING
+
+
+@pytest.mark.parametrize(
+    "status, destination",
+    [
+        (MigrationRun.Status.SUCCESS, "drive"),
+        (MigrationRun.Status.PROCESSING, "drive"),
+        (MigrationRun.Status.FAILURE, ""),
+    ],
+)
+def test_workspace_retry_failed_refuses_other_workspaces(
+    monkeypatch, status, destination
+):
+    """Only a failed workspace is retried: a run copied without a destination
+    does not count."""
+    pushed = []
+    monkeypatch.setattr("core.admin.push_workspace_task", pushed.append)
+    run = MigrationRunFactory(status=status, destination=destination)
+
+    WorkspaceAdmin(Workspace, admin.site).response_change(
+        _retry_request(), run.workspace
+    )
+
+    assert not pushed
+    run.refresh_from_db()
+    assert run.status == status

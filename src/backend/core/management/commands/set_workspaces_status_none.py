@@ -1,7 +1,8 @@
 """Command to set all workspaces status to NONE"""
 from django.core.management.base import BaseCommand
+from django.utils import timezone
 
-from core.models import Workspace
+from core.models import MigrationRun
 
 
 class Command(BaseCommand):
@@ -10,9 +11,11 @@ class Command(BaseCommand):
     help = "Set all workspaces status to NONE"
 
     def handle(self, *args, **options):
-        workspaces = Workspace.objects.all()
-        for workspace in workspaces:
-            workspace.destination_statuses = {}
-            workspace.destination_metadata = {}
-            workspace.sync_status()
-            workspace.save()
+        runs = MigrationRun.objects.exclude(status=MigrationRun.Status.CLEARED)
+        # A run in progress is cleared too, while its export keeps running.
+        in_progress = runs.in_progress().count()
+        # Cleared runs are hidden from their workspace and kept as history.
+        cleared = runs.update(
+            status=MigrationRun.Status.CLEARED, updated_at=timezone.now()
+        )
+        self.stdout.write(f"{cleared} run(s) cleared, {in_progress} in progress")

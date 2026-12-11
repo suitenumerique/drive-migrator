@@ -1,19 +1,21 @@
 import logging
 
 from django.conf import settings
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import IntegrityError
 
 from django_celery_results.models import TaskResult
 from requests.exceptions import RequestException
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.analytics import posthog_capture
-from core.sources.osmose.serializers import WorkspaceSerializer
 
 from ...backends.destination import AccountPolicy, DestinationRegistry
 from ...destinations.drive.drive_backend import DriveUserTokenBackend
 from ...destinations.resana.resana_backend import ResanaBackend
-from ...models import ExtraTaskInfo, FeatureFlag, Workspace
+from ...models import ExtraTaskInfo, FeatureFlag, MigrationRun
 from ...processing.tasks import export
 from ...processing.token_status import log_token_status
 from ...retrying_session import limited_retries
@@ -21,43 +23,45 @@ from ...sources.resana.token_manager import ResanaTokenExpired, ResanaTokenManag
 from ...utils import is_feature
 from .. import APIException
 from ..destination_accounts import check_user_account
-from ..serializers import UserSerializer
 
 logger = logging.getLogger(__name__)
 
 
-def push_workspace_task(workspace, user):
-    # Create Celery task.
+def push_workspace_task(run: MigrationRun) -> None:
+    """Queue the export task of a PENDING run."""
     result = export.delay(
         data={
-            "workspace": WorkspaceSerializer(workspace).data,
-            "user": UserSerializer(user).data,
+            "migration_run": {"id": str(run.id)},
+            # The format of the tasks queued before MigrationRun: the export
+            # task reads the workspace only without a run (see _get_run).
+            "workspace": {"id": str(run.workspace_id)},
+            "user": {"id": str(run.user_id)},
         }
     )
     # Fetch task from db created by django-celery-results.
     db_result = TaskResult.objects.get(task_id=result.id)
     # Create extra task with information required for querying.
-    extra_task = ExtraTaskInfo()
-    extra_task.workspace = workspace
-    extra_task.task_result = db_result
-    extra_task.user = user
-    extra_task.save()
+    ExtraTaskInfo.objects.create(
+        workspace=run.workspace,
+        migration_run=run,
+        task_result=db_result,
+        user=run.user,
+    )
 
 
 class WorkspacesProcessAPIView(APIView):
-    def create_export(self, user, workspace, types):
-        if workspace.status != Workspace.Status.NONE:
+    def create_export(self, user, workspace, destination):
+        # A workspace shown with a run, finished or not, is not migrated again
+        # from here: the admin relaunches failed runs.
+        if workspace.current_migration_run() is not None:
             raise APIException("WorkspaceAlreadyExporting")
-
-        # Set workspace status to pending.
-        # IMPORTANT: Must be before the celery task creation because the
-        # task use this data.
-        workspace.migration_user = user
-        for dest_name in types:
-            workspace.set_destination_status(dest_name, Workspace.Status.PENDING)
-        workspace.save()
-        push_workspace_task(workspace, user)
-        posthog_capture("migration_started", user, workspace=workspace)
+        try:
+            run = MigrationRun.start(workspace, destination, user)
+        except (DjangoValidationError, IntegrityError) as exc:
+            # Another launch of the same workspace won the race.
+            raise APIException("WorkspaceAlreadyExporting") from exc
+        push_workspace_task(run)
+        posthog_capture("migration_started", user, run=run)
 
     @staticmethod
     def ensure_drive_token(user):
@@ -133,6 +137,22 @@ class WorkspacesProcessAPIView(APIView):
             ):
                 raise APIException("AccountNotFound")
 
+    @staticmethod
+    def get_destination(types) -> str:
+        """The single destination requested for a workspace.
+
+        A workspace is migrated to one destination per run.
+        """
+        if (
+            not isinstance(types, list)
+            or len(types) != 1
+            or types[0] not in DestinationRegistry.get_names()
+        ):
+            raise ValidationError(
+                {"workspaces": "Each workspace needs exactly one known destination."}
+            )
+        return types[0]
+
     def post(self, request):
         if not is_feature(FeatureFlag.Name.ALLOW_NEW_TASKS):
             raise APIException("FeatureNotEnabled")
@@ -145,10 +165,12 @@ class WorkspacesProcessAPIView(APIView):
         if len(workspaces) != len(data):
             raise APIException("WorkspaceNotFound")
 
+        destinations = {
+            workspace.id: self.get_destination(data.get(str(workspace.id)))
+            for workspace in workspaces
+        }
         self.validation(user, data, workspaces)
 
-        # user.workspaces
         for workspace in workspaces:
-            types = data.get(str(workspace.id))
-            self.create_export(user, workspace, types)
+            self.create_export(user, workspace, destinations[workspace.id])
         return Response()

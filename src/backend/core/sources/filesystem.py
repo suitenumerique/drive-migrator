@@ -50,13 +50,14 @@ class FileSystemSourceBackend(AbstractSourceBackend):
                 workspaces.append(SourceWorkspace(id=entry.path, title=entry.name))
         return workspaces
 
-    def get_workspace_structure(self, workspace) -> SourceFolder:
-        return self._build_folder(workspace.source_id)
+    def get_workspace_structure(self, run) -> SourceFolder:
+        return self._build_folder(run.workspace.source_id)
 
     def download_file(self, file: SourceFile, destination_path: str) -> None:
         shutil.copy2(file.download_url, destination_path)
 
-    def prepare_export(self, workspace, local_folder_path: str) -> None:
+    def prepare_export(self, run, local_folder_path: str) -> None:
+        workspace = run.workspace
         users_csv = os.path.join(workspace.source_id, _USERS_CSV)
         if not os.path.isfile(users_csv):
             return

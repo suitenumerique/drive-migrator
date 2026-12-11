@@ -1,4 +1,5 @@
 """ResanaSourceBackend — reads workspaces from the Interstis GED API."""
+# pylint: disable=too-many-lines
 
 import html
 import logging
@@ -563,9 +564,10 @@ class ResanaSourceBackend(AbstractSourceBackend):
                 )
         return slugs
 
-    def get_workspace_structure(self, workspace) -> SourceFolder:
-        self._user = workspace.migration_user
+    def get_workspace_structure(self, run) -> SourceFolder:
+        self._user = run.user
         client = self._get_client()
+        workspace = run.workspace
         root = self._explore_folder(workspace.source_id, "", client)
         slug = (workspace.source_lock_state or {}).get("slug")
         if slug:
@@ -581,8 +583,9 @@ class ResanaSourceBackend(AbstractSourceBackend):
         client = self._get_client()
         client.download_file(file.download_url, destination_path)
 
-    def prepare_export(self, workspace, local_folder_path: str) -> None:
-        self._user = workspace.migration_user
+    def prepare_export(self, run, local_folder_path: str) -> None:
+        workspace = run.workspace
+        self._user = run.user
         client = self._get_members_client()
         slug = client.find_slug_by_workspace_uuid(workspace.source_id)
         if slug is None:
@@ -595,7 +598,7 @@ class ResanaSourceBackend(AbstractSourceBackend):
         workspace.members = client.list_workspace_members(slug)
         workspace.save()
 
-    def begin_export(self, workspace) -> None:
+    def begin_export(self, run) -> None:
         """Freeze the workspace and grant our migration account access to every folder.
 
         Runs before any file is read, so a concurrent edit can't be missed and a
@@ -610,7 +613,8 @@ class ResanaSourceBackend(AbstractSourceBackend):
         Idempotent: if the workspace is already locked, or a folder is already
         restricted to exactly our account, we don't touch it again.
         """
-        self._user = workspace.migration_user
+        workspace = run.workspace
+        self._user = run.user
         # A task that waited in the queue past the offline token idle timeout
         # must fail here, not hours later with the workspace left locked.
         ResanaTokenManager(self._user).ensure_offline_token()
@@ -672,7 +676,7 @@ class ResanaSourceBackend(AbstractSourceBackend):
                 workspace, lock_client, user_id, folder, folders, current_owners
             )
 
-    def finalize_export(self, workspace) -> None:
+    def finalize_export(self, run) -> None:
         """Unlock the workspace if we locked it ourselves (#215). Folder
         saveDroit restrictions stay in place.
 
@@ -681,12 +685,13 @@ class ResanaSourceBackend(AbstractSourceBackend):
         rest of the cleanup, and so it can't mask the migration's own exception
         (this runs inside a `finally`).
         """
+        workspace = run.workspace
         lock_state = dict(workspace.source_lock_state or {})
         slug = lock_state.get("slug")
         if slug is None:
             return
 
-        self._user = workspace.migration_user
+        self._user = run.user
         try:
             # Fetched once: in the last minute of the access token, a second
             # Keycloak timeout would outlast it.

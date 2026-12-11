@@ -7,7 +7,7 @@ import pytest
 from core.backends.destination import AbstractDestinationBackend
 from core.destinations.resana.backend import ResanaDestinationBackend
 from core.destinations.resana.resana_backend import ResanaBackend
-from core.models import ResanaEmailMapping, Workspace
+from core.models import MigrationRun, ResanaEmailMapping, Workspace
 
 
 def test_implements_abstract_destination():
@@ -24,33 +24,39 @@ def test_label_is_set():
     assert ResanaDestinationBackend.label != ""
 
 
+def _make_run(members=None):
+    """A Resana run of a workspace."""
+    run = MagicMock(spec=MigrationRun)
+    run.workspace = MagicMock(spec=Workspace)
+    run.workspace.members = members or []
+    return run
+
+
 def test_export_calls_create_workspace():
     """export() delegates workspace creation to ResanaBackend."""
-    workspace = MagicMock(spec=Workspace)
-    workspace.members = []
-    user = MagicMock()
+    run = _make_run()
 
     with patch("core.destinations.resana.backend.ResanaBackend") as mock_backend_cls:
         mock_backend = mock_backend_cls.return_value
 
         backend = ResanaDestinationBackend()
-        backend.export(workspace, user, "/tmp/workspace")
+        backend.export(run, "/tmp/workspace")
 
-    mock_backend.create_workspace.assert_called_once_with(workspace, user)
+    mock_backend.create_workspace.assert_called_once_with(run)
 
 
 def test_export_writes_osmose_users_csv_from_members(tmp_path):
     """export() writes osmose_users.csv into local_folder_path from workspace.members."""
-    workspace = MagicMock(spec=Workspace)
-    workspace.members = [
-        {"name": "Dupont", "firstName": "Jean", "email": "jean@example.com"},
-        {"name": "Martin", "firstName": "Alice", "email": "alice@example.com"},
-    ]
-    user = MagicMock()
+    run = _make_run(
+        members=[
+            {"name": "Dupont", "firstName": "Jean", "email": "jean@example.com"},
+            {"name": "Martin", "firstName": "Alice", "email": "alice@example.com"},
+        ]
+    )
 
     with patch("core.destinations.resana.backend.ResanaBackend"):
         backend = ResanaDestinationBackend()
-        backend.export(workspace, user, str(tmp_path))
+        backend.export(run, str(tmp_path))
 
     csv_path = tmp_path / "osmose_users.csv"
     assert csv_path.exists()
@@ -61,36 +67,29 @@ def test_export_writes_osmose_users_csv_from_members(tmp_path):
 
 def test_export_skips_osmose_users_csv_when_no_members(tmp_path):
     """export() does not write osmose_users.csv when workspace.members is empty."""
-    workspace = MagicMock(spec=Workspace)
-    workspace.members = []
-    user = MagicMock()
+    run = _make_run()
 
     with patch("core.destinations.resana.backend.ResanaBackend"):
         backend = ResanaDestinationBackend()
-        backend.export(workspace, user, str(tmp_path))
+        backend.export(run, str(tmp_path))
 
     assert not (tmp_path / "osmose_users.csv").exists()
 
 
-def test_export_sets_status_pending_for_async_job():
-    """export() sets destination status to PENDING — Resana is an async job."""
-    workspace = MagicMock(spec=Workspace)
-    workspace.members = []
-    user = MagicMock()
+def test_export_leaves_the_run_processing_for_async_job():
+    """export() leaves the run PROCESSING — Resana is an async job."""
+    run = _make_run()
 
     with patch("core.destinations.resana.backend.ResanaBackend"):
         backend = ResanaDestinationBackend()
-        backend.export(workspace, user, "/tmp/workspace")
+        backend.export(run, "/tmp/workspace")
 
-    workspace.set_destination_status.assert_called_once_with(
-        "resana", Workspace.Status.PENDING
-    )
-    workspace.save.assert_called()
+    run.set_status.assert_not_called()
 
 
 def test_get_error_details():
     """get_error_details() delegates to ResanaBackend.get_error_details()."""
-    workspace = MagicMock(spec=Workspace)
+    run = _make_run()
     expected = [{"task": "failed"}]
 
     with patch("core.destinations.resana.backend.ResanaBackend") as mock_backend_cls:
@@ -98,36 +97,36 @@ def test_get_error_details():
         mock_backend.get_error_details.return_value = expected
 
         backend = ResanaDestinationBackend()
-        result = backend.get_error_details(workspace)
+        result = backend.get_error_details(run)
 
-    mock_backend.get_error_details.assert_called_once_with(workspace)
+    mock_backend.get_error_details.assert_called_once_with(run)
     assert result == expected
 
 
 def test_retry_job():
     """retry() delegates to ResanaBackend.retry_job()."""
-    workspace = MagicMock(spec=Workspace)
+    run = _make_run()
 
     with patch("core.destinations.resana.backend.ResanaBackend") as mock_backend_cls:
         mock_backend = mock_backend_cls.return_value
 
         backend = ResanaDestinationBackend()
-        backend.retry(workspace)
+        backend.retry(run)
 
-    mock_backend.retry_job.assert_called_once_with(workspace)
+    mock_backend.retry_job.assert_called_once_with(run)
 
 
 def test_poll_completion():
     """poll_completion() delegates to ResanaBackend.refresh_job()."""
-    workspace = MagicMock(spec=Workspace)
+    run = _make_run()
 
     with patch("core.destinations.resana.backend.ResanaBackend") as mock_backend_cls:
         mock_backend = mock_backend_cls.return_value
 
         backend = ResanaDestinationBackend()
-        backend.poll_completion(workspace)
+        backend.poll_completion(run)
 
-    mock_backend.refresh_job.assert_called_once_with(workspace)
+    mock_backend.refresh_job.assert_called_once_with(run)
 
 
 @pytest.mark.django_db

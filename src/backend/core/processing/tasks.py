@@ -21,7 +21,7 @@ from core.backends.source import (
     truncate_folder_files,
 )
 from core.mails_manager import MailsManager
-from core.models import ExtraTaskInfo, User, Workspace
+from core.models import ExtraTaskInfo, MigrationRun, User, Workspace
 from core.processing.folder_creator import FolderCreator
 from core.processing.folder_helper import ArchiveManager
 from core.processing.integrity import IntegrityTracker, Stage
@@ -34,12 +34,13 @@ from main.celery_app import app
 logger = get_task_logger(__name__)
 
 
-def _notify_removed_folder_permissions(user, workspace) -> None:
+def _notify_removed_folder_permissions(run) -> None:
     """Email the starter about folder access and duplicate files.
 
     Each part is sent once. A duplicate list found after the access mail
     still goes out, without repeating the access paragraph.
     """
+    workspace = run.workspace
     state = workspace.source_lock_state
     if not isinstance(state, dict):
         return
@@ -60,8 +61,8 @@ def _notify_removed_folder_permissions(user, workspace) -> None:
         }
     try:
         MailsManager().send_migration_mail(
-            user,
-            workspace,
+            run.user,
+            run,
             "folder_permissions_removed",
             {
                 "title": title,
@@ -149,7 +150,9 @@ def debug_folder(folder: SourceFolder):
     aux(folder)
 
 
-def capture_migration_finished(extra_task: ExtraTaskInfo, status: str):
+def capture_migration_finished(
+    extra_task: ExtraTaskInfo, run: MigrationRun, status: str
+):
     workspace = extra_task.workspace
     integrity_summary = extra_task.integrity_report.get("summary", {})
     posthog_capture(
@@ -157,9 +160,9 @@ def capture_migration_finished(extra_task: ExtraTaskInfo, status: str):
         extra_task.user,
         {
             "status": status,
-            "is_truncated": workspace.is_truncated,
-            "download_errors_count": len(workspace.download_errors),
-            "upload_errors_count": len(workspace.upload_errors),
+            "is_truncated": run.is_truncated,
+            "download_errors_count": len(run.download_errors),
+            "upload_errors_count": len(run.upload_errors),
             "integrity_check_passed": extra_task.has_integrity_check_passed,
             "has_integrity_check_passed": extra_task.has_integrity_check_passed,
             "migrated_files_count": integrity_summary.get("migrated_files_count"),
@@ -176,80 +179,96 @@ def capture_migration_finished(extra_task: ExtraTaskInfo, status: str):
             # Called before cleanup_workspace_dir, the local folder still exists.
             **local_files_stats(FolderCreator().get_workspace_path(workspace)),
         },
-        workspace=workspace,
+        run=run,
+    )
+
+
+def _get_run(data) -> MigrationRun:
+    """The run of an export task.
+
+    Tasks queued before MigrationRun only name their workspace: its run in
+    progress, copied by migration 0033, stands for them.
+    """
+    if run_data := data.get("migration_run"):
+        return MigrationRun.objects.select_related("workspace", "user").get(
+            id=run_data["id"]
+        )
+    return (
+        MigrationRun.objects.in_progress()
+        .select_related("workspace", "user")
+        .get(workspace_id=data["workspace"]["id"])
     )
 
 
 @app.task(bind=True)
 def export(self, data):  # pylint: disable=unused-argument
-    workspace_id = data["workspace"]["id"]
+    run = _get_run(data)
+    workspace = run.workspace
+    user = run.user
     # The logs of the migration, its end handlers included, tell its workspace
-    structlog.contextvars.bind_contextvars(workspace_id=workspace_id)
-    logger.info("Starting workspace %s ...", workspace_id)
-
-    workspace = Workspace.objects.get(id=workspace_id)
-    logger.info(
-        "Workspace title: %s, destination_statuses: %s",
-        workspace.title,
-        workspace.destination_statuses,
+    structlog.contextvars.bind_contextvars(
+        workspace_id=str(workspace.id), migration_run_id=str(run.id)
     )
-    user = User.objects.get(id=data["user"]["id"])
+    logger.info("Starting workspace %s ...", workspace.id)
+    logger.info(
+        "Workspace title: %s, destination: %s", workspace.title, run.destination
+    )
+    run.set_status(MigrationRun.Status.PROCESSING)
+    # A run retried from the admin starts again from scratch.
+    run.reset_errors()
+    RejectedFilesArchive.clear_previous_runs(run)
     log_token_status(
         logger,
-        f"Before migrating workspace {workspace_id}",
+        f"Before migrating workspace {workspace.id}",
         user,
         resana=workspace.source_type == "resana",
-        drive=workspace.get_destination_status("drive") == Workspace.Status.PENDING,
+        drive=run.destination == "drive",
     )
-
-    workspace.reset_migration_errors()
-    RejectedFilesArchive.clear(workspace)
 
     source_backend = SourceManager().get_backend()
     list_work_dir()
 
     try:
         logger.info("Calling begin_export ...")
-        source_backend.begin_export(workspace)
+        source_backend.begin_export(run)
 
         logger.info("Calling get_workspace_structure ...")
-        folder = source_backend.get_workspace_structure(workspace)
+        folder = source_backend.get_workspace_structure(run)
         debug_folder(folder)
         # Snapshots the source tree, so it must be created before truncation.
         integrity_tracker = IntegrityTracker(workspace, folder)
 
         file_limit = settings.MIGRATION_FILE_LIMIT_PER_WORKSPACE
         if file_limit > 0:
-            workspace.is_truncated = truncate_folder_files(folder, file_limit)
-            workspace.save()
+            run.is_truncated = truncate_folder_files(folder, file_limit)
+            run.save(update_fields=["is_truncated", "updated_at"])
             logger.info(
                 "File limit %s applied, is_truncated=%s",
                 file_limit,
-                workspace.is_truncated,
+                run.is_truncated,
             )
         integrity_tracker.set_kept_files(folder)
 
         run_failed = True
         try:
-            _export_workspace(
-                workspace, user, folder, source_backend, integrity_tracker
-            )
+            _export_workspace(run, folder, source_backend, integrity_tracker)
             run_failed = False
         finally:
             # Before the task_success/task_failure handlers delete the local folder.
             integrity_tracker.save(self.request.id, run_failed=run_failed)
     finally:
         logger.info("Calling finalize_export ...")
-        source_backend.finalize_export(workspace)
+        source_backend.finalize_export(run)
         # Folder restrictions stay even when the migration itself failed.
-        _notify_removed_folder_permissions(user, workspace)
+        _notify_removed_folder_permissions(run)
 
     logger.info("Task done")
 
     return True
 
 
-def _export_workspace(workspace, user, folder, source_backend, integrity_tracker):
+def _export_workspace(run, folder, source_backend, integrity_tracker):
+    workspace = run.workspace
     logger.info("Calling create_folder ...")
     creator = FolderCreator()
     integrity_tracker.set_retrieval(creator, creator.get_workspace_path(workspace))
@@ -258,8 +277,8 @@ def _export_workspace(workspace, user, folder, source_backend, integrity_tracker
     finally:
         # Also when an expired source token stopped the downloads midway.
         if creator.failed_files:
-            workspace.download_errors = creator.failed_files
-            workspace.save(update_fields=["download_errors"])
+            run.download_errors = creator.failed_files
+            run.save(update_fields=["download_errors", "updated_at"])
             logger.warning(
                 "%s file(s) failed to download: %s",
                 len(creator.failed_files),
@@ -275,18 +294,13 @@ def _export_workspace(workspace, user, folder, source_backend, integrity_tracker
     list_workspace_dir(workspace)
 
     logger.info("Calling prepare_export ...")
-    source_backend.prepare_export(workspace, local_path)
+    source_backend.prepare_export(run, local_path)
 
-    for dest_backend in DestinationRegistry.get_all():
-        dest_name = dest_backend.name
-        logger.info(
-            "%s status = %s", dest_name, workspace.get_destination_status(dest_name)
-        )
-        if workspace.get_destination_status(dest_name) == Workspace.Status.PENDING:
-            logger.info("Calling %s export ...", dest_name)
-            # Registered first so a destination that fails midway is still checked.
-            integrity_tracker.add_exported_destination(dest_backend)
-            dest_backend.export(workspace, user, local_path)
+    dest_backend = DestinationRegistry.get(run.destination)
+    logger.info("Calling %s export ...", dest_backend.name)
+    # Registered first so a destination that fails midway is still checked.
+    integrity_tracker.add_exported_destination(dest_backend)
+    dest_backend.export(run, local_path)
 
 
 @app.task
@@ -322,42 +336,50 @@ def create_task_result_on_publish(sender=None, headers=None, body=None, **kwargs
     )
 
 
-@task_success.connect
-def task_success(sender=None, **kwargs):  # pylint: disable=unused-argument
+def _finished_task_run(sender):
+    """The ExtraTaskInfo and run of a finished export task, or None."""
     task_result = TaskResult.objects.filter(task_id=sender.request.id).first()
     if task_result is None:
-        return
-    extra_task = ExtraTaskInfo.objects.filter(task_result=task_result).first()
-    if extra_task is None:
-        return
-    workspace = extra_task.workspace
-    workspace.save()
-    capture_migration_finished(extra_task, "success")
+        return None
+    extra_task = (
+        ExtraTaskInfo.objects.select_related("workspace", "migration_run", "user")
+        .filter(task_result=task_result)
+        .first()
+    )
+    if extra_task is None or extra_task.migration_run is None:
+        return None
+    return extra_task, extra_task.migration_run
 
-    cleanup_workspace_dir(workspace)
+
+@task_success.connect
+def task_success(sender=None, **kwargs):  # pylint: disable=unused-argument
+    found = _finished_task_run(sender)
+    if found is None:
+        return
+    extra_task, run = found
+    capture_migration_finished(extra_task, run, "success")
+
+    cleanup_workspace_dir(extra_task.workspace)
 
 
 @task_failure.connect
 def task_failure(sender=None, **kwargs):
-    task_result = TaskResult.objects.filter(task_id=sender.request.id).first()
-    if task_result is None:
+    found = _finished_task_run(sender)
+    if found is None:
         return
-    extra_task = ExtraTaskInfo.objects.filter(task_result=task_result).first()
-    if extra_task is None:
-        return
+    extra_task, run = found
     workspace = extra_task.workspace
 
-    for dest_name, status in workspace.destination_statuses.items():
-        if status == Workspace.Status.PENDING:
-            workspace.set_destination_status(dest_name, Workspace.Status.FAILURE)
-    workspace.save()
-    capture_migration_finished(extra_task, "failure")
+    run.refresh_from_db()
+    if run.status in MigrationRun.IN_PROGRESS_STATUSES:
+        run.set_status(MigrationRun.Status.FAILURE)
+    capture_migration_finished(extra_task, run, "failure")
 
     cleanup_workspace_dir(workspace)
 
     mail_manager = MailsManager()
     mail_manager.send_fail_mail(
         extra_task.user,
-        workspace,
+        run,
         source_token_expired=isinstance(kwargs.get("exception"), SourceTokenExpired),
     )

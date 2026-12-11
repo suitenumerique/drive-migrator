@@ -12,7 +12,7 @@ from rest_framework.response import Response
 
 from ...backends.destination import DestinationRegistry
 from ...destinations.resana.resana_backend import ResanaBackend
-from ...models import ExtraTaskInfo, Workspace
+from ...models import ExtraTaskInfo, MigrationRun, Workspace
 from ...processing.folder_helper import ArchiveManager
 from ...processing.rejected_files import RejectedFilesArchive
 from ...sources.osmose.serializers import WorkspaceSerializer
@@ -67,7 +67,9 @@ class WorkspacesViewset(viewsets.ReadOnlyModelViewSet):  # pylint: disable=too-m
     def download_archive(self, request, *args, **kwargs):
         helper = ArchiveManager()
         workspace = self.get_object()
-        return Response({"url": helper.get_download_url(workspace)})
+        return Response(
+            {"url": helper.get_download_url(workspace.latest_migration_run("archive"))}
+        )
 
     @extend_schema(
         parameters=[
@@ -88,22 +90,30 @@ class WorkspacesViewset(viewsets.ReadOnlyModelViewSet):  # pylint: disable=too-m
             )
         except ValueError as error:
             raise ValidationError({"destination": str(error)}) from error
-        url = RejectedFilesArchive(workspace, destination).get_download_url()
+        url = RejectedFilesArchive.get_download_url(
+            workspace.latest_migration_run(destination.name)
+        )
         if url is None:
             raise NotFound("This destination refused no file in the last migration.")
         return Response({"url": url})
 
     @action(detail=True)
     def resana_error_details(self, request, *args, **kwargs):
-        workspace = self.get_object()
+        run = self._get_resana_run()
         backend = ResanaBackend()
-        details = backend.get_error_details(workspace)
-        job_data = backend.fetch_job(workspace)
+        details = backend.get_error_details(run)
+        job_data = backend.fetch_job(run)
         return Response({"details": details, "job": job_data})
 
     @action(detail=True)
     def resana_retry(self, request, *args, **kwargs):
-        workspace = self.get_object()
+        run = self._get_resana_run()
         backend = ResanaBackend()
-        data = backend.retry_job(workspace)
+        data = backend.retry_job(run)
         return Response({"data": data})
+
+    def _get_resana_run(self) -> MigrationRun:
+        run = self.get_object().latest_migration_run("resana")
+        if run is None:
+            raise NotFound("This workspace has no Resana migration.")
+        return run
