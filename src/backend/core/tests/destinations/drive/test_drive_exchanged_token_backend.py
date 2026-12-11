@@ -2,24 +2,19 @@
 
 # pylint: disable=protected-access
 
-import json
+import base64
 from datetime import datetime, timedelta
 from datetime import timezone as dt_timezone
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
+from urllib.parse import parse_qs
 
 from django.utils import timezone
 
 import pytest
+import responses
 from cryptography.fernet import Fernet
 from freezegun import freeze_time
-from menshen_client import (
-    APIError,
-    ResponseParsingError,
-    ServerTimeoutError,
-    ServerUnavailableError,
-    TokenExchangeRequest,
-    TokenType,
-)
+from menshen_client import TokenType
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import HTTPError
 
@@ -37,12 +32,15 @@ from core.destinations.drive.drive_backend import (
     uses_user_identity,
 )
 from core.encryption import decrypt_token, encrypt_token
-from core.tests.destinations.drive.drive_http_mock import patch_drive_http
+from core.retrying_session import limited_retries
 
 pytestmark = pytest.mark.django_db
 
 TEST_KEY = Fernet.generate_key().decode()
 NOW = datetime(2026, 11, 5, 10, 0, 0, tzinfo=dt_timezone.utc)
+MENSHEN_URL = "https://menshen.example.com/auth/token/exchange/"
+OIDC_TOKEN_URL = "https://oidc.example.com/token"
+DRIVE_ITEMS_URL = "https://drive.example.com/external_api/v1.0/items/"
 
 
 @pytest.fixture(autouse=True)
@@ -51,7 +49,7 @@ def exchange_settings(settings):
     settings.OIDC_TOKENS_ENCRYPTION_KEY = TEST_KEY
     settings.DRIVE_AUTH_MODE = "user_exchanged_token"
     settings.DRIVE_API_BASE_URL = "https://drive.example.com"
-    settings.OIDC_OP_TOKEN_ENDPOINT = "https://oidc.example.com/token"
+    settings.OIDC_OP_TOKEN_ENDPOINT = OIDC_TOKEN_URL
     settings.OIDC_RP_CLIENT_ID = "osmose-client"
     settings.OIDC_RP_CLIENT_SECRET = "osmose-secret"
     settings.MENSHEN_SERVER_ROOT_URL = "https://menshen.example.com"
@@ -60,17 +58,34 @@ def exchange_settings(settings):
     settings.MENSHEN_REQUESTS_TIMEOUT = 12.0
     settings.DRIVE_TOKEN_EXCHANGE_AUDIENCE = "drive"
     settings.DRIVE_TOKEN_EXCHANGE_SCOPE = "openid email"
+    # Retries without waiting.
+    settings.DRIVE_RETRY_MAX_ATTEMPTS = 3
+    settings.DRIVE_RETRY_WAIT_MIN = 0
+    settings.DRIVE_RETRY_WAIT_MULTIPLIER = 0
+
+
+def _exchange_body(access_token="exchanged-tok", expires_in=3 * 24 * 3600):
+    """A Menshen token exchange response (RFC 8693)."""
+    return {
+        "access_token": access_token,
+        "issued_token_type": TokenType.ACCESS_TOKEN.value,
+        "token_type": "bearer",
+        "expires_in": expires_in,
+        "grants": [],
+    }
+
+
+@pytest.fixture(name="http")
+def fixture_http():
+    """Intercept every HTTP call: one not registered by the test fails."""
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
+        yield mock
 
 
 @pytest.fixture(name="menshen")
-def fixture_menshen():
-    """Replace the Menshen client; exchanges return a 3-day token by default."""
-    client = MagicMock()
-    client.exchange.return_value = MagicMock(
-        access_token="exchanged-tok", expires_in=3 * 24 * 3600
-    )
-    with patch.object(drive_backend, "get_menshen_client", return_value=client):
-        yield client
+def fixture_menshen(http):
+    """Menshen exchanges the ProConnect token for a 3-day Drive token."""
+    return http.post(MENSHEN_URL, json=_exchange_body())
 
 
 def _make_user(
@@ -87,15 +102,6 @@ def _make_user(
         oidc_token_expires_at=expires_at,
         drive_exchanged_token=encrypt_token(exchanged_token) if exchanged_token else "",
         drive_exchanged_token_expires_at=exchanged_expires_at,
-    )
-
-
-def _menshen_error(status_code, payload=None, body=None):
-    return APIError(
-        f"Menshen API error: {status_code}",
-        status_code=status_code,
-        url="https://menshen.example.com/auth/token/exchange/",
-        body=json.dumps(payload or {}) if body is None else body,
     )
 
 
@@ -141,14 +147,19 @@ def test_exchange_stores_the_exchanged_token(menshen):
 
     DriveUserExchangedTokenBackend(user).exchange()
 
-    menshen.exchange.assert_called_once_with(
-        TokenExchangeRequest(
-            subject_token="proconnect-tok",
-            subject_token_type=TokenType.ACCESS_TOKEN,
-            audience="drive",
-            scope="openid email",
-        )
-    )
+    assert menshen.call_count == 1
+    request = menshen.calls[0].request
+    assert parse_qs(request.body) == {
+        "subject_token": ["proconnect-tok"],
+        "subject_token_type": [TokenType.ACCESS_TOKEN.value],
+        "grant_type": ["urn:ietf:params:oauth:grant-type:token-exchange"],
+        "audience": ["drive"],
+        "scope": ["openid email"],
+    }
+    credentials = base64.b64encode(b"migrator:migrator-secret").decode()
+    assert request.headers["Authorization"] == f"Basic {credentials}"
+    assert request.headers["X-Request-ID"]
+    assert request.req_kwargs["timeout"] == 12.0
     user.refresh_from_db()
     assert decrypt_token(user.drive_exchanged_token) == "exchanged-tok"
     assert user.drive_exchanged_token_expires_at == NOW + timedelta(days=3)
@@ -156,45 +167,74 @@ def test_exchange_stores_the_exchanged_token(menshen):
 
 
 @freeze_time(NOW)
-def test_exchange_refreshes_an_expired_proconnect_token_first(menshen):
+def test_exchange_refreshes_an_expired_proconnect_token_first(http, menshen):
     """An expired subject token is refreshed, and stored, before the exchange."""
     user = _make_user(expires_at=NOW - timedelta(seconds=1))
+    proconnect = http.post(
+        OIDC_TOKEN_URL, json={"access_token": "new-proconnect-tok", "expires_in": 3600}
+    )
 
-    with patch_drive_http() as http:
-        http.post.return_value.json.return_value = {
-            "access_token": "new-proconnect-tok",
-            "expires_in": 3600,
-        }
-        DriveUserExchangedTokenBackend(user).exchange()
+    DriveUserExchangedTokenBackend(user).exchange()
 
-    assert http.post.call_args.args[0] == "https://oidc.example.com/token"
-    request = menshen.exchange.call_args.args[0]
-    assert request.subject_token == "new-proconnect-tok"
+    assert proconnect.call_count == 1
+    assert parse_qs(menshen.calls[0].request.body)["subject_token"] == [
+        "new-proconnect-tok"
+    ]
     user.refresh_from_db()
     assert decrypt_token(user.oidc_access_token) == "new-proconnect-tok"
     assert decrypt_token(user.drive_exchanged_token) == "exchanged-tok"
 
 
+@freeze_time(NOW)
+def test_exchange_retries_transient_failures(http):
+    """A Menshen 5xx is retried by the session, with the same request id."""
+    http.post(MENSHEN_URL, status=503)
+    http.post(MENSHEN_URL, json=_exchange_body())
+    user = _make_user()
+
+    DriveUserExchangedTokenBackend(user).exchange()
+
+    request_ids = {call.request.headers["X-Request-ID"] for call in http.calls}
+    assert len(http.calls) == 2
+    assert len(request_ids) == 1
+    user.refresh_from_db()
+    assert decrypt_token(user.drive_exchanged_token) == "exchanged-tok"
+
+
+@freeze_time(NOW)
+def test_exchange_attempts_are_capped_by_limited_retries(http):
+    """At migration launch the web request caps the Menshen attempts too."""
+    http.post(MENSHEN_URL, status=503)
+
+    with limited_retries(max_attempts=1), pytest.raises(HTTPError):
+        DriveUserExchangedTokenBackend(_make_user()).exchange()
+
+    assert len(http.calls) == 1
+
+
 @pytest.mark.parametrize(
-    "error, expected",
+    "response, expected, attempts",
     [
-        (_menshen_error(400, {"error": "invalid_grant"}), DriveTokenExpired),
-        (_menshen_error(401, {"error": "invalid_client"}), HTTPError),
-        (_menshen_error(400, body="<html>Bad Request</html>"), HTTPError),
-        (_menshen_error(503), RequestsConnectionError),
-        (ServerUnavailableError("refused"), RequestsConnectionError),
-        (ServerTimeoutError("timed out"), RequestsConnectionError),
+        ({"status": 400, "json": {"error": "invalid_grant"}}, DriveTokenExpired, 1),
+        ({"status": 401, "json": {"error": "invalid_client"}}, HTTPError, 1),
+        ({"status": 400, "body": "<html>Bad Request</html>"}, HTTPError, 1),
+        ({"status": 503}, HTTPError, 3),
+        ({"body": RequestsConnectionError("refused")}, RequestsConnectionError, 3),
+        ({"status": 200, "json": {"unexpected": "body"}}, RequestsConnectionError, 1),
         (
-            ResponseParsingError("Invalid token exchange response"),
+            {"status": 200, "body": "<html>Not Menshen</html>"},
             RequestsConnectionError,
+            1,
         ),
     ],
 )
 @freeze_time(NOW)
-def test_exchange_failures_are_mapped_and_store_nothing(menshen, error, expected):
+def test_exchange_failures_are_mapped_and_store_nothing(
+    http, response, expected, attempts
+):
     """A refused ProConnect token asks for a new login; other failures are
     raised as the request errors callers already handle."""
-    menshen.exchange.side_effect = error
+    http.post(MENSHEN_URL, **response)
     user = _make_user()
 
     with (
@@ -203,6 +243,7 @@ def test_exchange_failures_are_mapped_and_store_nothing(menshen, error, expected
     ):
         DriveUserExchangedTokenBackend(user).exchange()
 
+    assert len(http.calls) == attempts
     user.refresh_from_db()
     assert user.drive_exchanged_token == ""
     assert user.drive_exchanged_token_expires_at is None
@@ -210,29 +251,27 @@ def test_exchange_failures_are_mapped_and_store_nothing(menshen, error, expected
         "Drive (Menshen) token exchange failed for user %s: %s"
     )
     if expected is HTTPError:
-        assert exc_info.value.response.status_code == error.status_code
-        assert exc_info.value.response.text == error.body
+        assert exc_info.value.response.status_code == response["status"]
 
 
 @freeze_time(NOW)
-def test_expired_exchanged_token_menshen_4xx_keeps_its_response(menshen):
+def test_expired_exchanged_token_menshen_4xx_keeps_its_response(http):
     """A Menshen 4xx during a migration carries its response: the Drive calls
     that log it read the status and body instead of breaking."""
     user = _make_user(
         exchanged_token="old-exchanged-tok",
         exchanged_expires_at=NOW - timedelta(seconds=1),
     )
-    menshen.exchange.side_effect = _menshen_error(403, {"error": "invalid_client"})
+    http.post(MENSHEN_URL, status=403, json={"error": "invalid_client"})
 
-    with patch_drive_http():
-        with pytest.raises(HTTPError) as exc_info:
-            DriveUserExchangedTokenBackend(user).create_folder("Workspace")
+    with pytest.raises(HTTPError) as exc_info:
+        DriveUserExchangedTokenBackend(user).create_folder("Workspace")
 
     assert exc_info.value.response.status_code == 403
     assert exc_info.value.response.json() == {"error": "invalid_client"}
 
 
-def test_exchange_with_an_unrefreshable_proconnect_token_asks_for_a_login(menshen):
+def test_exchange_with_an_unrefreshable_proconnect_token_asks_for_a_login(http):
     """Without a usable ProConnect token there is nothing to exchange."""
     user = _make_user(
         refresh_token="", expires_at=timezone.now() - timedelta(seconds=1)
@@ -241,7 +280,7 @@ def test_exchange_with_an_unrefreshable_proconnect_token_asks_for_a_login(menshe
     with pytest.raises(DriveTokenExpired):
         DriveUserExchangedTokenBackend(user).exchange()
 
-    menshen.exchange.assert_not_called()
+    assert not http.calls
 
 
 # ---------------------------------------------------------------------------
@@ -250,7 +289,7 @@ def test_exchange_with_an_unrefreshable_proconnect_token_asks_for_a_login(menshe
 
 
 @freeze_time(NOW)
-def test_stored_exchanged_token_is_sent_to_drive_without_exchanging(menshen):
+def test_stored_exchanged_token_is_sent_to_drive_without_exchanging(http):
     """A Celery task uses the token exchanged at launch, even once the
     ProConnect token has expired."""
     user = _make_user(
@@ -258,15 +297,13 @@ def test_stored_exchanged_token_is_sent_to_drive_without_exchanging(menshen):
         exchanged_token="stored-exchanged-tok",
         exchanged_expires_at=NOW + timedelta(days=2),
     )
+    drive = http.post(DRIVE_ITEMS_URL, json={"id": "root-uuid"})
 
-    with patch_drive_http() as http:
-        http.post.return_value.json.return_value = {"id": "root-uuid"}
-        DriveUserExchangedTokenBackend(user).create_folder("Workspace")
+    DriveUserExchangedTokenBackend(user).create_folder("Workspace")
 
-    menshen.exchange.assert_not_called()
+    assert len(http.calls) == 1
     assert (
-        http.post.call_args.kwargs["headers"]["Authorization"]
-        == "Bearer stored-exchanged-tok"
+        drive.calls[0].request.headers["Authorization"] == "Bearer stored-exchanged-tok"
     )
 
 
@@ -281,7 +318,7 @@ def test_expired_exchanged_token_is_exchanged_again(menshen):
     token = DriveUserExchangedTokenBackend(user).get_token()
 
     assert token == "exchanged-tok"
-    menshen.exchange.assert_called_once()
+    assert menshen.call_count == 1
     user.refresh_from_db()
     assert decrypt_token(user.drive_exchanged_token) == "exchanged-tok"
 
