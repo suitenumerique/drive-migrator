@@ -9,7 +9,7 @@ export type AdminOrganization = {
   last_sync: string | null;
 };
 
-export type AdminContextData = {
+type AdminContextData = {
   is_organization_admin: boolean;
   features: { admin_reporting: boolean };
   user: { name: string | null; email: string };
@@ -37,7 +37,7 @@ export function resetAdminContext(): void {
   cached = null;
 }
 
-export async function loadAdminContext(options?: {
+async function loadAdminContext(options?: {
   force?: boolean;
 }): Promise<AdminContextResult> {
   if (!options?.force && cached) {
@@ -72,7 +72,7 @@ export async function loadAdminContext(options?: {
 // Refreshes the organizations the user administers from Resana. Never
 // rejects: on failure the backend keeps the stored organizations, which
 // admin/context still returns.
-export async function syncAdministeredOrganizations(): Promise<void> {
+async function syncAdministeredOrganizations(): Promise<void> {
   try {
     await fetchAPI(
       'admin/organizations/synchronize',
