@@ -189,13 +189,16 @@ def capture_migration_finished(
     )
 
 
-def migration_finished_properties(extra_task: ExtraTaskInfo, status: str) -> dict:
+def migration_finished_properties(
+    extra_task: ExtraTaskInfo, status: str, failure_reason: str | None = None
+) -> dict:
     """The run's migration_finished properties: read before the local folder is
     deleted and the file errors are reset."""
     workspace = extra_task.workspace
     integrity_summary = extra_task.integrity_report.get("summary", {})
     return {
         "status": status,
+        "failure_reason": failure_reason,
         "is_truncated": workspace.is_truncated,
         "download_errors_count": len(workspace.download_errors),
         "upload_errors_count": len(workspace.upload_errors),
@@ -389,6 +392,13 @@ def task_failure(sender=None, **kwargs):
         for dest_name, status in workspace.destination_statuses.items()
         if status == Workspace.Status.PENDING
     ]
+    logger.warning(
+        "migration_failed",
+        failure_reason=reason,
+        exception_type=type(exception).__name__ if exception else None,
+        has_drive_folder=workspace.has_drive_folder(),
+        destinations=pending,
+    )
 
     if reason is None:
         for dest_name in pending:
@@ -398,10 +408,13 @@ def task_failure(sender=None, **kwargs):
         cleanup_workspace_dir(workspace)
     else:
         # Read first: the cleanup deletes the local files and the reset the errors.
-        properties = migration_finished_properties(extra_task, "failure")
+        properties = migration_finished_properties(extra_task, "failure", reason)
         # Before the reset: a relaunch must not find its local folder deleted.
         cleanup_workspace_dir(workspace)
         workspace.reset_for_retry(pending)
+        logger.info(
+            "workspace_reset_for_retry", failure_reason=reason, destinations=pending
+        )
         # After the reset, so the workspace counts as not migrated.
         capture_migration_finished(extra_task, "failure", properties)
 

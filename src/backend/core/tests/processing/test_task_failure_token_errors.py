@@ -167,10 +167,22 @@ def test_other_failure_keeps_the_run_failed(extra_task):
     assert len(workspace.download_errors) == 1
 
 
-def test_token_error_is_captured_after_the_reset(extra_task, posthog_capture):
+def test_token_error_is_logged(extra_task, console_logs):
+    """Failure and reset are logged with their reason."""
+    _fail(extra_task, ResanaTokenExpired())
+
+    events = {log["event"]: log for log in console_logs}
+    assert events["migration_failed"]["failure_reason"] == "resana_token_error"
+    assert events["migration_failed"]["exception_type"] == "ResanaTokenExpired"
+    assert events["migration_failed"]["has_drive_folder"] is False
+    assert events["workspace_reset_for_retry"]["destinations"] == ["drive"]
+
+
+def test_token_error_is_captured_with_its_reason(extra_task, posthog_capture):
     _fail(extra_task, DriveTokenExpired())
 
     properties = posthog_capture.call_args.args[2]
+    assert properties["failure_reason"] == "drive_token_error"
     # Read before the reset, which clears the file errors.
     assert properties["download_errors_count"] == 1
     # Counted after the reset: the workspace is back to not migrated.

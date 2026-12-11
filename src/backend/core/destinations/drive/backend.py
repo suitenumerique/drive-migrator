@@ -125,6 +125,7 @@ class DriveDestinationBackend(AbstractDestinationBackend):
         workspace.set_destination_metadata("drive", {"workspace_id": root_id})
         # Saved at once: a failed run must know whether it left a folder on Drive.
         workspace.save(update_fields=["destination_metadata"])
+        logger.info("drive_root_folder_created", drive_folder_id=root_id)
 
         csv_path = self._write_users_csv(workspace, local_folder_path)
         try:

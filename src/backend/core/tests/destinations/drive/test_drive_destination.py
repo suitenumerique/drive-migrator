@@ -1,6 +1,6 @@
 """Tests for DriveDestinationBackend."""
 
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
 from requests.exceptions import ConnectionError as RequestsConnectionError
@@ -854,7 +854,8 @@ def test_export_logs_each_file_before_creating_it(mock_cls, tmp_path, settings):
         DriveDestinationBackend().export(_make_workspace(), MagicMock(), str(tmp_path))
 
     item_id = mock_backend.create_file_item.call_args.kwargs["item_id"]
-    mock_logger.info.assert_called_once_with("Uploading file %s (%s bytes)", item_id, 7)
+    uploaded = [c for c in mock_logger.info.call_args_list if "Upload" in c.args[0]]
+    assert uploaded == [call("Uploading file %s (%s bytes)", item_id, 7)]
 
 
 @patch("core.destinations.drive.backend.DriveUserTokenBackend")
