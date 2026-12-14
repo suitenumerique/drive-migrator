@@ -4,7 +4,7 @@ Same auth setup as ResanaMembersClient: the interstis_access/PHPSESSID cookies a
 X-CSRF-TOKEN header come from ResanaTokenManager, not from decoding the JWT or scraping HTML.
 """
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 import requests
@@ -407,7 +407,7 @@ def test_release_folder_access_calls_deverouille_dossier():
 
     client.release_folder_access(SLUG, folder_id)
 
-    client.session.post.assert_called_once_with(
+    assert client.session.post.call_args_list[0] == call(
         f"{BASE_URL}/public/dossier/deverouilleDossier",
         params={"slug": SLUG},
         files={
@@ -417,6 +417,46 @@ def test_release_folder_access_calls_deverouille_dossier():
         timeout=30,
         retry=True,
     )
+
+
+def test_release_folder_access_reads_the_droit_back():
+    """A `success` answer is checked against getAllDossierDroit."""
+    client = _make_client()
+    client.session.post.return_value.json.side_effect = [
+        {"success": True},
+        {"type": None},
+    ]
+    folder_id = "12677577"
+
+    client.release_folder_access(SLUG, folder_id)
+
+    assert client.session.post.call_args_list[1] == call(
+        f"{BASE_URL}/public/dossier/getAllDossierDroit",
+        params={"slug": SLUG},
+        files={
+            "dossierId": (None, folder_id),
+            "id_socket": (None, "undefined"),
+        },
+        timeout=30,
+        retry=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "droit",
+    [
+        {"type": "utilisateur", "selected": ["999"]},
+        {"type": "groupe", "selected": ["10174"]},
+    ],
+    ids=["utilisateur", "groupe"],
+)
+def test_release_folder_access_raises_when_droit_is_still_present(droit):
+    """deverouilleDossier answered success but the folder is still restricted."""
+    client = _make_client()
+    client.session.post.return_value.json.side_effect = [{"success": True}, droit]
+
+    with pytest.raises(ResanaLockError, match="still has a droit"):
+        client.release_folder_access(SLUG, "12677577")
 
 
 _GET_PERIMETER_ELEMENTS_DATA = {
@@ -919,8 +959,9 @@ def test_release_folder_access_is_retried_on_timeout(base_request):
     base_request.side_effect = [
         requests.Timeout("read timed out"),
         _status_response(200, {"success": True}),
+        _status_response(200, {"type": None}),
     ]
 
     _real_client().release_folder_access(SLUG, "folder-id")
 
-    assert base_request.call_count == 2
+    assert base_request.call_count == 3

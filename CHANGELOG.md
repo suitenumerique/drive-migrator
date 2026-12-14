@@ -13,6 +13,10 @@ and this project adheres to
 - frontend: added search to the organization select menu #364
 - backend: enable a feature flag for chosen users
 
+### Fixed
+
+- backend: check a Resana folder droit is gone after releasing it
+
 ## [v0.17.0] - 2026-12-11
 
 ### Added

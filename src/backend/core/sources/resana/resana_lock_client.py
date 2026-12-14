@@ -13,11 +13,13 @@ import json
 import os
 import re
 
+import structlog
 from celery.utils.log import get_task_logger
 
 from core.retrying_session import RetryingSession
 
 logger = get_task_logger(__name__)
+struct_logger = structlog.get_logger(__name__)
 
 _REQUEST_TIMEOUT = 30
 _DOWNLOAD_TIMEOUT = 60
@@ -298,6 +300,13 @@ class ResanaLockClient:
         """Return the user ids a folder is restricted to, or None if unrestricted
         (or restricted some other way, e.g. a group, out of scope for our own check).
         """
+        data = self._get_folder_droit(slug, folder_id)
+        if data.get("type") != "utilisateur":
+            return None
+        return data.get("selected", [])
+
+    def _get_folder_droit(self, slug: str, folder_id: str) -> dict:
+        """Return the raw getAllDossierDroit payload. `type` is null when unrestricted."""
         resp = self.session.post(
             f"{self.base_url}/public/dossier/getAllDossierDroit",
             params={"slug": slug},
@@ -309,10 +318,7 @@ class ResanaLockClient:
             retry=True,
         )
         resp.raise_for_status()
-        data = resp.json()
-        if data.get("type") != "utilisateur":
-            return None
-        return data.get("selected", [])
+        return resp.json()
 
     def lock_workspace(self, slug: str) -> None:
         """Freeze the workspace (figer): archives it, blocking new content for everyone.
@@ -491,7 +497,8 @@ class ResanaLockClient:
         """Clear the folder's current droit via deverouilleDossier.
 
         Used at the start of a migration to remove a pre-existing restriction
-        that would hide files from the migration account.
+        that would hide files from the migration account. A `success` answer
+        is not trusted on its own: the droit is read back and must be gone.
         """
         resp = self.session.post(
             f"{self.base_url}/public/dossier/deverouilleDossier",
@@ -504,3 +511,15 @@ class ResanaLockClient:
             retry=True,
         )
         _raise_unless_success(resp)
+        droit = self._get_folder_droit(slug, folder_id)
+        if droit.get("type"):
+            struct_logger.warning(
+                "resana_folder_droit_still_present_after_release",
+                slug=slug,
+                folder_id=folder_id,
+                droit=droit,
+            )
+            raise ResanaLockError(
+                f"Folder {folder_id} still has a droit after deverouilleDossier: "
+                f"{droit!r}"
+            )
