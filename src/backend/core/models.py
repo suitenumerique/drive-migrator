@@ -390,6 +390,10 @@ class ExtraTaskInfo(models.Model):
     integrity_check_passed = models.BooleanField(null=True, blank=True)
     has_integrity_check_passed = models.BooleanField(null=True, blank=True)
 
+    # request_id that django_structlog binds to the logs of the web request
+    # that launched the run and of its task: searching it finds those logs.
+    request_id = models.CharField(max_length=255, blank=True, default="")
+
     def __str__(self):
         return f"TaskResult {self.task_result.task_id} for {self.workspace.source_id} "
 

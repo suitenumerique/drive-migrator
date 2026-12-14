@@ -2,6 +2,7 @@ import logging
 
 from django.conf import settings
 
+import structlog
 from django_celery_results.models import TaskResult
 from requests.exceptions import RequestException
 from rest_framework.response import Response
@@ -41,6 +42,11 @@ def push_workspace_task(workspace, user):
     extra_task.workspace = workspace
     extra_task.task_result = db_result
     extra_task.user = user
+    # Bound by django_structlog in the logs of the request and of the task.
+    # Cut to the field: it can come from the client's X-Request-ID header.
+    request_id = structlog.contextvars.get_contextvars().get("request_id") or ""
+    max_length = ExtraTaskInfo._meta.get_field("request_id").max_length  # noqa: SLF001
+    extra_task.request_id = request_id[:max_length]
     extra_task.save()
 
 

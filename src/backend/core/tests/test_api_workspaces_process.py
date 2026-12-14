@@ -11,16 +11,20 @@ from django.utils import timezone
 import jwt
 import pytest
 import requests
+import structlog
 from cryptography.fernet import Fernet
 from rest_framework.test import APIClient
 
 from core import factories
 from core.api import APIException
-from core.api.views.workspaces_process import WorkspacesProcessAPIView
+from core.api.views.workspaces_process import (
+    WorkspacesProcessAPIView,
+    push_workspace_task,
+)
 from core.backends.destination import DestinationTokenExpired
 from core.destinations.drive.backend import DriveDestinationBackend
 from core.encryption import decrypt_token, encrypt_token
-from core.models import Workspace
+from core.models import ExtraTaskInfo, Workspace
 from core.retrying_session import _max_attempts_cap
 from core.sources.resana.token_manager import ResanaTokenExpired
 
@@ -476,3 +480,43 @@ def test_account_check_tries_the_destination_once(drive_account_exists):
         _make_view().validation(
             user, _workspace_data(workspace, "drive"), [workspace]
         )  # must not raise: the check only passes under the cap
+
+
+# ---------------------------------------------------------------------------
+# Launch — the run keeps the request_id of its logs
+# ---------------------------------------------------------------------------
+
+
+def _push_with_request_id(monkeypatch, request_id):
+    """Launch a run, the export task replaced by its pending TaskResult."""
+    task_result = factories.TaskResultFactory()
+    export = MagicMock()
+    export.delay.return_value.id = task_result.task_id
+    monkeypatch.setattr("core.api.views.workspaces_process.export", export)
+    workspace = factories.WorkspaceFactory()
+    structlog.contextvars.clear_contextvars()
+    if request_id:
+        structlog.contextvars.bind_contextvars(request_id=request_id)
+    try:
+        push_workspace_task(workspace, factories.UserFactory())
+    finally:
+        structlog.contextvars.clear_contextvars()
+    return ExtraTaskInfo.objects.get(task_result=task_result)
+
+
+def test_launch_keeps_the_request_id_of_the_logs(monkeypatch):
+    """Every run keeps the request_id bound in its logs, to search them."""
+    assert _push_with_request_id(monkeypatch, "req-123").request_id == "req-123"
+
+
+def test_launch_without_request_id_keeps_it_empty(monkeypatch):
+    """A run launched outside a web request has no request_id to keep."""
+    assert _push_with_request_id(monkeypatch, None).request_id == ""
+
+
+def test_launch_cuts_a_too_long_request_id(monkeypatch):
+    """The request_id can come from the client: a long one must not fail the
+    launch once its task is queued."""
+    extra_task = _push_with_request_id(monkeypatch, "r" * 300)
+
+    assert extra_task.request_id == "r" * 255

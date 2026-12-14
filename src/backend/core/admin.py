@@ -194,6 +194,7 @@ class ExtraTaskInfoAdminInline(admin.TabularInline):
         "get_task_date_created",
         "get_task_date_done",
         "has_integrity_check_passed",
+        "request_id",
         "get_files_migrated",
         "get_integrity_stages",
     ]
@@ -399,6 +400,7 @@ class ExtraTaskInfoAdmin(admin.ModelAdmin):
     exclude = ["integrity_report"]
     readonly_fields = [
         "has_integrity_check_passed",
+        "request_id",
         "get_integrity_summary",
         "get_integrity_files",
     ]
