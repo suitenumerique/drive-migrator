@@ -13,15 +13,18 @@ from django.contrib.auth.base_user import AbstractBaseUser
 from django.core import mail, validators
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, models, transaction
+from django.db.models import Exists, OuterRef
 from django.utils.functional import lazy
 from django.utils.translation import gettext_lazy as _
 
+import structlog
 from django_celery_results.models import TaskResult
 from timezone_field import TimeZoneField
 
 from core.backends.destination import DestinationRegistry
 
 logger = getLogger(__name__)
+struct_logger = structlog.get_logger(__name__)
 
 
 # pylint: disable-next=fixme
@@ -525,12 +528,44 @@ class FeatureFlag(models.Model):
     name = models.CharField(
         max_length=32,
         choices=Name.choices,
+        unique=True,
     )
 
     is_active = models.BooleanField(default=False)
 
+    users = models.ManyToManyField(
+        User,
+        blank=True,
+        related_name="feature_flags",
+        help_text=_(
+            "Users the flag is on for, even when it is not active. "
+            "Only allow-new-tasks and read-only-mode read this list."
+        ),
+    )
+
     def __str__(self):
         return self.name
+
+    @classmethod
+    def values_for(cls, user=None) -> dict[str, bool]:
+        """Every flag's value for `user`, in one query.
+
+        A flag is on when it is active, or when `user` is in `users`.
+        A missing row means on.
+        """
+        listed = cls.users.through.objects.filter(
+            featureflag=OuterRef("pk"), user_id=getattr(user, "pk", None)
+        )
+        values = dict.fromkeys(cls.Name.values, True)
+        for row in cls.objects.annotate(is_listed=Exists(listed)):
+            values[row.name] = row.is_active or row.is_listed
+            if row.is_listed and not row.is_active:
+                struct_logger.debug(
+                    "feature_flag_enabled_for_user",
+                    flag=row.name,
+                    user_id=str(user.pk),
+                )
+        return values
 
 
 class ResanaEmailMapping(models.Model):

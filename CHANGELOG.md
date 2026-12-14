@@ -11,6 +11,7 @@ and this project adheres to
 ### Added
 
 - frontend: added search to the organization select menu #364
+- backend: enable a feature flag for chosen users
 
 ## [v0.17.0] - 2026-12-11
 

@@ -368,7 +368,8 @@ class OrganizationAdmin(admin.ModelAdmin):
 
 @admin.register(models.FeatureFlag)
 class FeatureFlagAdmin(admin.ModelAdmin):
-    pass
+    list_display = ("name", "is_active")
+    autocomplete_fields = ("users",)
 
 
 @admin.register(models.ResanaEmailMapping)

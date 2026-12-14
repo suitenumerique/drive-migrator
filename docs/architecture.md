@@ -242,9 +242,10 @@ MJML files in `src/mail/`, compiled with `make mails-build`.
 
 ### Feature flags
 
-No migration creates the flags, and a missing row counts as active, except for
-`file-integrity-tracking`. On a fresh database, create `read-only-mode` as
-inactive in the admin, or nothing synchronizes.
+Only `admin-reporting` is created by a migration, as inactive. For the other
+flags, a missing row counts as active, except for `file-integrity-tracking`. On
+a fresh database, create `read-only-mode` as inactive in the admin, or nothing
+synchronizes.
 
 | Flag | If missing | When active |
 |---|---|---|
@@ -252,6 +253,21 @@ inactive in the admin, or nothing synchronizes.
 | `read-only-mode` | Active | `synchronize/` does nothing, and the frontend adapts |
 | `auto-validate-new-users` | Active | New users are active at once; otherwise they wait on `/account-pending` |
 | `file-integrity-tracking` | Inactive | Integrity check for workspaces following the flag |
+| `admin-reporting` | Inactive | The organization admin page (`/org-admin`) and its API |
+
+#### Enabling a flag for chosen users
+
+To test a feature in production with a few users, leave the flag inactive and
+add these users to its **Users** list in the admin. The flag is then on for
+them, and keeps its global value for everyone else. Opening the feature to all
+means activating the flag; the list can then be emptied.
+
+`FeatureFlag.values_for(user)` resolves every flag for a user in one query:
+active, or `user` in the list, and a missing row counts as on.
+`is_feature(name, user)` and `GET api/v1.0/feature-flags` (for the signed-in
+user) go through it. Only `allow-new-tasks` and `read-only-mode` read the
+list: `admin-reporting` and `file-integrity-tracking` have their own check, and
+`auto-validate-new-users` is read before the user exists.
 
 ## Authentication
 

@@ -134,7 +134,7 @@ class WorkspacesProcessAPIView(APIView):
                 raise APIException("AccountNotFound")
 
     def post(self, request):
-        if not is_feature(FeatureFlag.Name.ALLOW_NEW_TASKS):
+        if not is_feature(FeatureFlag.Name.ALLOW_NEW_TASKS, request.user):
             raise APIException("FeatureNotEnabled")
 
         user = request.user

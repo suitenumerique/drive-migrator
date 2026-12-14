@@ -20,7 +20,7 @@ class SynchronizeAPIView(APIView):
 
     def get(self, request):
         """Synchronize the workspaces the user can migrate."""
-        if is_feature(FeatureFlag.Name.READ_ONLY_MODE):
+        if is_feature(FeatureFlag.Name.READ_ONLY_MODE, request.user):
             return Response({"message": "Read only mode is enabled."})
         manager = SourceManager()
         try:

@@ -79,11 +79,12 @@ def describe_request_error(error) -> str:
     return f"{type(error).__name__} {response.status_code}"
 
 
-def is_feature(name: str) -> bool:
-    flag = FeatureFlag.objects.filter(name=name).first()
-    if flag is None:
-        return True
-    return flag.is_active
+def is_feature(name: str, user=None) -> bool:
+    """Whether flag `name` is on, for `user` when one is given.
+
+    A missing flag row means enabled. See FeatureFlag.values_for().
+    """
+    return FeatureFlag.values_for(user).get(name, True)
 
 
 def rename_with_counter(old_name, new_name):
