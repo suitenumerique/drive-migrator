@@ -137,6 +137,9 @@ celery:
 # Name pools by use, not by organization: moving an organization between
 # pools is done in the admin, without a deployment. Any other key
 # (replicas, resources, nodeSelector, envVars...) overrides "celery".
+# Before removing a pool or scaling it to 0, move its organizations back to
+# the shared workers in the admin and wait until its queue is empty: tasks
+# left in it are never consumed and their workspaces stay pending.
 #   - name: large-volumes   # queue name and Kubernetes name suffix
 #     concurrency: 2        # default 1
 #     replicas: 2
