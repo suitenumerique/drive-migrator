@@ -4,6 +4,7 @@ import csv
 import re
 
 from django import forms
+from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.auth import admin as auth_admin
 from django.core.exceptions import PermissionDenied
@@ -357,11 +358,45 @@ class WorkspaceAdmin(admin.ModelAdmin):
         return super().response_change(request, obj)
 
 
+class OrganizationAdminForm(forms.ModelForm):
+    """Offers only the queues of the dedicated worker pools."""
+
+    celery_queue = forms.ChoiceField(required=False, label=_("Celery queue"))
+
+    class Meta:
+        model = models.Organization
+        fields = (
+            "source_id",
+            "portal_id",
+            "name",
+            "last_sync",
+            "admins",
+            "celery_queue",
+        )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        field = self.fields["celery_queue"]
+        field.help_text = models.Organization._meta.get_field(  # noqa: SLF001
+            "celery_queue"
+        ).help_text
+        field.choices = [("", _("Shared workers"))] + [
+            (queue, queue) for queue in settings.CELERY_DEDICATED_QUEUES
+        ]
+        # A pool removed from Helm stays visible, so that saving the form
+        # does not clear it unseen: its migrations go to the shared workers.
+        current = self.instance.celery_queue
+        if current and current not in settings.CELERY_DEDICATED_QUEUES:
+            field.choices += [(current, _("%s (no worker)") % current)]
+
+
 @admin.register(models.Organization)
 class OrganizationAdmin(admin.ModelAdmin):
     """Organizations and their administrators."""
 
-    list_display = ("name", "source_id", "last_sync")
+    form = OrganizationAdminForm
+    list_display = ("name", "source_id", "celery_queue", "last_sync")
+    list_filter = ("celery_queue",)
     search_fields = ("name", "source_id")
     filter_horizontal = ("admins",)
 
