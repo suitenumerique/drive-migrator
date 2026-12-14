@@ -1,5 +1,6 @@
 {{- /*
-StatefulSet of a migration worker, with its local storage.
+StatefulSet of a migration worker, with its local storage: the shared
+workers, then one per pool of celeryDedicatedWorkers.
 */ -}}
 {{- define "template.celery.statefulset" -}}
 {{- $root := .root -}}
@@ -155,3 +156,26 @@ spec:
 {{- end }}
 
 {{- include "template.celery.statefulset" (dict "root" . "values" .Values.celery "fullName" (include "template.celery.fullname" .) "component" "celery" "command" .Values.celery.command) }}
+{{- range $pool := .Values.celeryDedicatedWorkers }}
+{{- if has $pool.name (list "celery" "admin-sync") }}
+{{- fail (printf "celeryDedicatedWorkers: %q is a reserved queue name" $pool.name) }}
+{{- end }}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" (toString $pool.name)) }}
+{{- fail (printf "celeryDedicatedWorkers: %q must contain only lowercase letters, digits and hyphens" $pool.name) }}
+{{- end }}
+{{- /* A StatefulSet name over 52 characters cannot get its controller-revision-hash label */ -}}
+{{- if gt (len (printf "%s-%s" (include "template.celery.fullname" $) $pool.name)) 52 }}
+{{- fail (printf "celeryDedicatedWorkers: %q makes the StatefulSet name longer than 52 characters" $pool.name) }}
+{{- end }}
+{{- $overrides := omit $pool "name" "concurrency" "command" }}
+{{- $values := mergeOverwrite (deepCopy $.Values.celery) $overrides }}
+{{- /* mergeOverwrite skips zero values: set them directly (replicas: 0, false, [], {}) */ -}}
+{{- range $key, $value := $overrides }}
+{{- if or (not (kindIs "map" $value)) (empty $value) }}
+{{- $_ := set $values $key $value }}
+{{- end }}
+{{- end }}
+{{- $command := $pool.command | default (list "/bin/sh" "-c" (printf "celery -A main.celery_app worker -Q %s --concurrency=%v -l INFO" $pool.name ($pool.concurrency | default 1))) }}
+---
+{{ include "template.celery.statefulset" (dict "root" $ "values" $values "fullName" (printf "%s-%s" (include "template.celery.fullname" $) $pool.name) "component" (printf "celery-%s" $pool.name) "command" $command) }}
+{{- end }}

@@ -158,6 +158,17 @@ Requires top level scope
 {{- end }}
 
 {{/*
+Comma-separated queues of the dedicated worker pools
+*/}}
+{{- define "template.celery.dedicatedQueues" -}}
+{{- $queues := list -}}
+{{- range .Values.celeryDedicatedWorkers -}}
+{{- $queues = append $queues .name -}}
+{{- end -}}
+{{- join "," $queues -}}
+{{- end }}
+
+{{/*
 Full name for the celery worker of the admin organization refresh
 */}}
 {{- define "template.celeryAdminSync.fullname" -}}
