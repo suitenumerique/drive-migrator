@@ -35,8 +35,8 @@ def migration_queue(workspace):
     """
     organization = workspace.organization
     if organization is None:
-        # this case should not happened as workspace synchro the organization but not enforced in the database model
-        # because of data history
+        # Personal spaces have no organization, and the user sync does not
+        # always set it.
         logger.info(
             "Workspace %s has no organization, migrating on the shared workers",
             workspace.id,

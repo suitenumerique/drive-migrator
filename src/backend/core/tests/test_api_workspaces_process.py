@@ -216,7 +216,7 @@ def test_refused_resana_session_creates_no_task():
         )
 
     assert response.json()["error_name"] == "ResanaTokenRequired"
-    mock_export.delay.assert_not_called()
+    mock_export.apply_async.assert_not_called()
     workspace.refresh_from_db()
     assert workspace.get_destination_status("drive") == Workspace.Status.NONE
 
