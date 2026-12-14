@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("core", "0031_organization_admin_reporting"),
+        ("core", "0033_featureflag_name_unique"),
     ]
 
     operations = [
