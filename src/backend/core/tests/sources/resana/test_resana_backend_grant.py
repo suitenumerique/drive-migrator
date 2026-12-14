@@ -4,6 +4,7 @@
 from unittest.mock import MagicMock
 
 import pytest
+from structlog.testing import capture_logs
 
 from core.backends.source import SourceFile
 from core.factories import UserFactory, WorkspaceFactory
@@ -178,6 +179,103 @@ def test_begin_export_unlocks_child_then_grants_after_child_droit_error(
         {"id": "grand", "name": "Au fond"},
     ]
     assert workspace.source_lock_state["folders_granted_by_us"] == ["root"]
+
+
+def test_begin_export_logs_descendant_droits_when_child_droit_still_blocks(
+    monkeypatch, settings
+):
+    """Second saveDroit still refused: log every descendant droit, then re-raise."""
+    settings.RESANA_WEB_ENDPOINT = "https://resana-web.example.test"
+    workspace = WorkspaceFactory(source_type="resana")
+
+    _mock_tm, _members, mock_lock, _logger = _stub_resana_clients(monkeypatch)
+    mock_lock.return_value.list_folders.return_value = [
+        {"id": "root", "name": "Root", "dossier_mere": None},
+        {
+            "id": "verrouile",
+            "name": "verrouile",
+            "dossier_mere": "root",
+            "droit": {"type": "utilisateur", "tabId": ["999"]},
+        },
+        {
+            "id": "hidden",
+            "name": "Droit inconnu",
+            "dossier_mere": "verrouile",
+            "droit": {"type": "autre", "tabId": ["999"]},
+        },
+        {"id": "other", "name": "Other root", "dossier_mere": None},
+    ]
+    mock_lock.return_value.grant_folder_access.side_effect = ResanaChildDroitError(
+        "Un droit est déjà appliqué sur l'un des dossiers enfants !"
+    )
+    live = {"verrouile": {"type": None}, "hidden": {"type": "autre"}}
+    mock_lock.return_value.get_folder_droit.side_effect = lambda _slug, folder_id: live[
+        folder_id
+    ]
+
+    with capture_logs() as logs, pytest.raises(ResanaChildDroitError):
+        ResanaSourceBackend().begin_export(workspace)
+
+    events = [
+        log for log in logs if log["event"] == "resana_child_droit_still_blocking"
+    ]
+    assert events == [
+        {
+            "event": "resana_child_droit_still_blocking",
+            "log_level": "warning",
+            "slug": "2137419",
+            "root_id": "root",
+            "released_ids": ["verrouile"],
+            "descendants": [
+                {
+                    "id": "verrouile",
+                    "dossier_mere": "root",
+                    "listed_droit": {"type": "utilisateur", "tabId": ["999"]},
+                    "live_droit": {"type": None},
+                },
+                {
+                    "id": "hidden",
+                    "dossier_mere": "verrouile",
+                    "listed_droit": {"type": "autre", "tabId": ["999"]},
+                    "live_droit": {"type": "autre"},
+                },
+            ],
+        }
+    ]
+
+
+def test_begin_export_child_droit_log_survives_a_failing_read_back(
+    monkeypatch, settings
+):
+    """A failing getAllDossierDroit is logged; the portal error is still raised."""
+    settings.RESANA_WEB_ENDPOINT = "https://resana-web.example.test"
+    workspace = WorkspaceFactory(source_type="resana")
+
+    _mock_tm, _members, mock_lock, _logger = _stub_resana_clients(monkeypatch)
+    mock_lock.return_value.list_folders.return_value = [
+        {"id": "root", "name": "Root", "dossier_mere": None},
+        {"id": "child", "name": "Child", "dossier_mere": "root"},
+    ]
+    mock_lock.return_value.grant_folder_access.side_effect = ResanaChildDroitError(
+        "Un droit est déjà appliqué sur l'un des dossiers enfants !"
+    )
+    mock_lock.return_value.get_folder_droit.side_effect = ResanaLockError("boom")
+
+    with capture_logs() as logs, pytest.raises(ResanaChildDroitError):
+        ResanaSourceBackend().begin_export(workspace)
+
+    (event,) = [
+        log for log in logs if log["event"] == "resana_child_droit_still_blocking"
+    ]
+    assert event["released_ids"] == []
+    assert event["descendants"] == [
+        {
+            "id": "child",
+            "dossier_mere": "root",
+            "listed_droit": None,
+            "live_droit": "error: boom",
+        }
+    ]
 
 
 def test_begin_export_unlocks_parent_then_child_when_parent_blocks_unlock(

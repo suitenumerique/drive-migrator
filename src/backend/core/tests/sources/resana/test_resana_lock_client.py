@@ -4,7 +4,8 @@ Same auth setup as ResanaMembersClient: the interstis_access/PHPSESSID cookies a
 X-CSRF-TOKEN header come from ResanaTokenManager, not from decoding the JWT or scraping HTML.
 """
 
-from unittest.mock import MagicMock, call
+from unittest.mock import MagicMock
+from unittest.mock import call as mock_call
 
 import pytest
 import requests
@@ -407,7 +408,7 @@ def test_release_folder_access_calls_deverouille_dossier():
 
     client.release_folder_access(SLUG, folder_id)
 
-    assert client.session.post.call_args_list[0] == call(
+    assert client.session.post.call_args_list[0] == mock_call(
         f"{BASE_URL}/public/dossier/deverouilleDossier",
         params={"slug": SLUG},
         files={
@@ -430,7 +431,7 @@ def test_release_folder_access_reads_the_droit_back():
 
     client.release_folder_access(SLUG, folder_id)
 
-    assert client.session.post.call_args_list[1] == call(
+    assert client.session.post.call_args_list[1] == mock_call(
         f"{BASE_URL}/public/dossier/getAllDossierDroit",
         params={"slug": SLUG},
         files={

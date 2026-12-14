@@ -18,6 +18,11 @@ from core.backends.source import (
     SourceWorkspace,
 )
 from core.models import Workspace
+from core.sources.resana.folder_droits import (
+    descendants_with_droit,
+    limited_to_someone_else,
+    log_blocking_child_droits,
+)
 from core.sources.resana.interstis_client import InterstisClient
 from core.sources.resana.portal_workspaces import (
     PORTAL_SOURCE_PREFIX,
@@ -42,48 +47,6 @@ from core.sources.resana.resana_members_client import (
 from core.sources.resana.token_manager import ResanaTokenExpired, ResanaTokenManager
 
 logger = logging.getLogger(__name__)
-
-
-def _folder_depth(folder: dict, by_id: dict) -> int:
-    depth = 0
-    seen = set()
-    parent_id = folder.get("dossier_mere")
-    while parent_id and parent_id not in seen:
-        seen.add(parent_id)
-        depth += 1
-        parent = by_id.get(parent_id)
-        if parent is None:
-            break
-        parent_id = parent.get("dossier_mere")
-    return depth
-
-
-def _folder_has_droit(folder: dict) -> bool:
-    return _droit_ids(folder) is not None
-
-
-def _droit_ids(folder: dict) -> list[str] | None:
-    """User or group ids on a folder droit, or None when it has neither."""
-    droit = folder.get("droit")
-    if not isinstance(droit, dict):
-        return None
-    if (droit.get("type") or "") not in ("groupe", "utilisateur"):
-        return None
-    tab = droit.get("tabId")
-    if tab is None:
-        tab = droit.get("selected") or []
-    if not isinstance(tab, list):
-        tab = [tab]
-    return [str(item) for item in tab]
-
-
-def _limited_to_someone_else(folder: dict, owners, user_id: str) -> bool:
-    """True when live owners or the folder payload droit are not exactly us."""
-    ours = [str(user_id)]
-    if owners is not None and [str(item) for item in owners] != ours:
-        return True
-    tab = _droit_ids(folder)
-    return tab is not None and tab != ours
 
 
 def _php_folder_name_path(folder: dict, by_id: dict) -> tuple[str, ...]:
@@ -134,34 +97,6 @@ def _php_file_name_parts(item: dict) -> tuple[str, str] | None:
     if not name:
         return None
     return name, extension
-
-
-def _is_descendant(folder: dict, ancestor_id: str, by_id: dict) -> bool:
-    parent_id = folder.get("dossier_mere")
-    seen = set()
-    while parent_id and parent_id not in seen:
-        if parent_id == ancestor_id:
-            return True
-        seen.add(parent_id)
-        parent = by_id.get(parent_id)
-        if parent is None:
-            return False
-        parent_id = parent.get("dossier_mere")
-    return False
-
-
-def _descendants_with_droit(root_id: str, folders: list[dict]) -> list[dict]:
-    """Descendants of `root_id` that have their own droit, shallowest first."""
-    by_id = {folder["id"]: folder for folder in folders}
-    descendants = [
-        folder
-        for folder in folders
-        if folder["id"] != root_id
-        and _folder_has_droit(folder)
-        and _is_descendant(folder, root_id, by_id)
-    ]
-    descendants.sort(key=lambda folder: _folder_depth(folder, by_id))
-    return descendants
 
 
 # finalize_export() runs in a `finally` in the export task: it must never raise, or it
@@ -756,21 +691,28 @@ class ResanaSourceBackend(AbstractSourceBackend):
                 granted.append(root["id"])
                 workspace.save(update_fields=["source_lock_state"])
 
-        def drop_descendants() -> None:
-            for child in _descendants_with_droit(root["id"], folders):
+        def drop_descendants() -> list[str]:
+            released = []
+            for child in descendants_with_droit(root["id"], folders):
                 ResanaSourceBackend._release_folder(
                     workspace, lock_client, slug, child, by_id
                 )
+                released.append(child["id"])
+            return released
 
-        if _limited_to_someone_else(root, owners, user_id):
+        if limited_to_someone_else(root, owners, user_id):
             ResanaSourceBackend._release_folder(
                 workspace, lock_client, slug, root, by_id
             )
         try:
             grant()
         except ResanaChildDroitError:
-            drop_descendants()
-            grant()
+            released = drop_descendants()
+            try:
+                grant()
+            except ResanaChildDroitError:
+                log_blocking_child_droits(lock_client, slug, root, folders, released)
+                raise
 
     def _add_php_listed_files(self, workspace, root: SourceFolder, slug: str) -> None:
         """Append files the PHP GED lists that GED explore omitted.

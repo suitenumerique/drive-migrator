@@ -300,12 +300,12 @@ class ResanaLockClient:
         """Return the user ids a folder is restricted to, or None if unrestricted
         (or restricted some other way, e.g. a group, out of scope for our own check).
         """
-        data = self._get_folder_droit(slug, folder_id)
+        data = self.get_folder_droit(slug, folder_id)
         if data.get("type") != "utilisateur":
             return None
         return data.get("selected", [])
 
-    def _get_folder_droit(self, slug: str, folder_id: str) -> dict:
+    def get_folder_droit(self, slug: str, folder_id: str) -> dict:
         """Return the raw getAllDossierDroit payload. `type` is null when unrestricted."""
         resp = self.session.post(
             f"{self.base_url}/public/dossier/getAllDossierDroit",
@@ -511,7 +511,7 @@ class ResanaLockClient:
             retry=True,
         )
         _raise_unless_success(resp)
-        droit = self._get_folder_droit(slug, folder_id)
+        droit = self.get_folder_droit(slug, folder_id)
         if droit.get("type"):
             struct_logger.warning(
                 "resana_folder_droit_still_present_after_release",
