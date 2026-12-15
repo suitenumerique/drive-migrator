@@ -14,7 +14,7 @@ from cryptography.fernet import Fernet
 from freezegun import freeze_time
 
 from core.encryption import decrypt_token, encrypt_token
-from core.factories import UserFactory
+from core.factories import UserFactory, latest_token, set_token
 from core.models import User
 from core.sources.resana.migrator_auth import MigratorClient
 from core.sources.resana.token_manager import (
@@ -141,17 +141,17 @@ def test_get_valid_token_uses_the_session_another_process_refreshed(
         refresh="my-refresh",
         expires_at=timezone.now() + timedelta(hours=2),
     )
-    user.resana_session_id = encrypt_token("old-sess")
-    user.resana_csrf_token = encrypt_token("old-csrf")
+    set_token(user, "resana", resana_session_id=encrypt_token("old-sess"))
+    set_token(user, "resana", resana_csrf_token=encrypt_token("old-csrf"))
     user.save()
     manager = ResanaTokenManager(user)
 
     # Another process renews the session in the database.
     other_copy = User.objects.get(pk=user.pk)
-    other_copy.resana_access_token = encrypt_token("new-access")
-    other_copy.resana_session_id = encrypt_token("new-sess")
-    other_copy.resana_csrf_token = encrypt_token("new-csrf")
-    other_copy.resana_token_expires_at = timezone.now() + timedelta(hours=3)
+    set_token(other_copy, "resana", access_token=encrypt_token("new-access"))
+    set_token(other_copy, "resana", resana_session_id=encrypt_token("new-sess"))
+    set_token(other_copy, "resana", resana_csrf_token=encrypt_token("new-csrf"))
+    set_token(other_copy, "resana", expires_at=timezone.now() + timedelta(hours=3))
     other_copy.save()
 
     refreshes: list[bool] = []
@@ -183,9 +183,9 @@ def test_get_valid_token_refreshes_when_expired(settings):
     )
 
     def fake_refresh(self, keep_access_token=False):  # pylint: disable=unused-argument
-        self.user.resana_access_token = encrypt_token("new-access")
-        self.user.resana_token_expires_at = timezone.now() + timedelta(hours=3)
-        self.user.save()
+        self.token.access_token = encrypt_token("new-access")
+        self.token.expires_at = timezone.now() + timedelta(hours=3)
+        self.token.save()
 
     with patch.object(ResanaTokenManager, "_refresh", fake_refresh):
         token = ResanaTokenManager(user).get_valid_token()
@@ -199,9 +199,9 @@ def test_get_valid_token_refreshes_when_expires_at_is_none(settings):
     user = _make_user(access="old-access", refresh="my-refresh", expires_at=None)
 
     def fake_refresh(self, keep_access_token=False):  # pylint: disable=unused-argument
-        self.user.resana_access_token = encrypt_token("refreshed")
-        self.user.resana_token_expires_at = timezone.now() + timedelta(hours=3)
-        self.user.save()
+        self.token.access_token = encrypt_token("refreshed")
+        self.token.expires_at = timezone.now() + timedelta(hours=3)
+        self.token.save()
 
     with patch.object(ResanaTokenManager, "_refresh", fake_refresh):
         token = ResanaTokenManager(user).get_valid_token()
@@ -235,7 +235,7 @@ def test_get_valid_token_clears_tokens_when_no_refresh_token(settings):
         ResanaTokenManager(user).get_valid_token()
 
     user.refresh_from_db()
-    assert not user.resana_access_token
+    assert not latest_token(user, "resana").access_token
     assert ResanaTokenManager(user).is_connected() is False
 
 
@@ -253,8 +253,8 @@ def test_get_valid_token_clears_unreadable_tokens(settings, fresh):
         ResanaTokenManager(user).get_valid_token()
 
     user.refresh_from_db()
-    assert not user.resana_access_token
-    assert not user.resana_refresh_token
+    assert not latest_token(user, "resana").access_token
+    assert not latest_token(user, "resana").refresh_token
 
 
 # ---------------------------------------------------------------------------
@@ -276,11 +276,21 @@ def test_store_tokens_encrypts_and_persists_all_fields(settings):
     )
 
     user.refresh_from_db()
-    assert decrypt_token(user.resana_refresh_token) == "off-tok"
-    assert decrypt_token(user.resana_access_token) == access
-    assert decrypt_token(user.resana_session_id) == "sess-id"
-    assert decrypt_token(user.resana_csrf_token) == "csrf-value"
-    assert user.resana_token_expires_at is not None
+    assert decrypt_token(latest_token(user, "resana").refresh_token) == "off-tok"
+    assert decrypt_token(latest_token(user, "resana").access_token) == access
+    assert (
+        decrypt_token(
+            latest_token(user, "resana").extra_info.get("resana_session_id", "")
+        )
+        == "sess-id"
+    )
+    assert (
+        decrypt_token(
+            latest_token(user, "resana").extra_info.get("resana_csrf_token", "")
+        )
+        == "csrf-value"
+    )
+    assert latest_token(user, "resana").expires_at is not None
 
 
 def test_store_tokens_sets_expiry_from_access_token_exp_claim(settings):
@@ -298,7 +308,7 @@ def test_store_tokens_sets_expiry_from_access_token_exp_claim(settings):
 
     user.refresh_from_db()
     expected = timezone.now() + timedelta(minutes=5)
-    assert abs((user.resana_token_expires_at - expected).total_seconds()) < 5
+    assert abs((latest_token(user, "resana").expires_at - expected).total_seconds()) < 5
 
 
 # ---------------------------------------------------------------------------
@@ -317,16 +327,16 @@ def test_clear_tokens_clears_the_bridge_session_fields_too(settings):
         csrf_token="csrf-value",
     )
 
-    previous_updated_at = user.updated_at
+    previous_updated_at = latest_token(user, "resana").updated_at
     ResanaTokenManager(user).clear_tokens()
 
     user.refresh_from_db()
-    assert user.resana_access_token == ""
-    assert user.resana_refresh_token == ""
-    assert user.resana_session_id == ""
-    assert user.resana_csrf_token == ""
-    assert user.resana_token_expires_at is None
-    assert user.updated_at > previous_updated_at
+    assert latest_token(user, "resana").access_token == ""
+    assert latest_token(user, "resana").refresh_token == ""
+    assert latest_token(user, "resana").extra_info.get("resana_session_id", "") == ""
+    assert latest_token(user, "resana").extra_info.get("resana_csrf_token", "") == ""
+    assert latest_token(user, "resana").expires_at is None
+    assert latest_token(user, "resana").updated_at > previous_updated_at
 
 
 # ---------------------------------------------------------------------------
@@ -379,7 +389,7 @@ def _make_user_with_migrator_tokens(settings, session_id="old-sess", **overrides
         session_id=session_id,
         csrf_token=overrides.get("csrf_token", "old-csrf"),
     )
-    user.resana_token_expires_at = timezone.now() - timedelta(seconds=1)
+    set_token(user, "resana", expires_at=timezone.now() - timedelta(seconds=1))
     user.save()
     return user
 
@@ -480,10 +490,20 @@ def test_refresh_persists_the_new_session_from_the_bridge(settings):
         ResanaTokenManager(user)._refresh()  # pylint: disable=protected-access
 
     user.refresh_from_db()
-    assert decrypt_token(user.resana_refresh_token) == "new-off"
-    assert decrypt_token(user.resana_access_token) == new_bridge_access
-    assert decrypt_token(user.resana_session_id) == "new-sess"
-    assert decrypt_token(user.resana_csrf_token) == "new-csrf"
+    assert decrypt_token(latest_token(user, "resana").refresh_token) == "new-off"
+    assert decrypt_token(latest_token(user, "resana").access_token) == new_bridge_access
+    assert (
+        decrypt_token(
+            latest_token(user, "resana").extra_info.get("resana_session_id", "")
+        )
+        == "new-sess"
+    )
+    assert (
+        decrypt_token(
+            latest_token(user, "resana").extra_info.get("resana_csrf_token", "")
+        )
+        == "new-csrf"
+    )
 
 
 def test_refresh_keeps_the_offline_token_when_keycloak_does_not_rotate_it(settings):
@@ -510,7 +530,7 @@ def test_refresh_keeps_the_offline_token_when_keycloak_does_not_rotate_it(settin
         ResanaTokenManager(user)._refresh()  # pylint: disable=protected-access
 
     user.refresh_from_db()
-    assert decrypt_token(user.resana_refresh_token) == "stable-off"
+    assert decrypt_token(latest_token(user, "resana").refresh_token) == "stable-off"
 
 
 def test_refresh_raises_token_expired_and_clears_tokens_on_401(settings):
@@ -532,11 +552,11 @@ def test_refresh_raises_token_expired_and_clears_tokens_on_401(settings):
             ResanaTokenManager(user)._refresh()  # pylint: disable=protected-access
 
     user.refresh_from_db()
-    assert user.resana_access_token == ""
-    assert user.resana_refresh_token == ""
-    assert user.resana_session_id == ""
-    assert user.resana_csrf_token == ""
-    assert user.resana_token_expires_at is None
+    assert latest_token(user, "resana").access_token == ""
+    assert latest_token(user, "resana").refresh_token == ""
+    assert latest_token(user, "resana").extra_info.get("resana_session_id", "") == ""
+    assert latest_token(user, "resana").extra_info.get("resana_csrf_token", "") == ""
+    assert latest_token(user, "resana").expires_at is None
 
 
 def test_refresh_propagates_other_http_errors_without_clearing_tokens(settings):
@@ -558,7 +578,7 @@ def test_refresh_propagates_other_http_errors_without_clearing_tokens(settings):
             ResanaTokenManager(user)._refresh()  # pylint: disable=protected-access
 
     user.refresh_from_db()
-    assert decrypt_token(user.resana_refresh_token) == "old-off"
+    assert decrypt_token(latest_token(user, "resana").refresh_token) == "old-off"
 
 
 def test_refresh_raises_token_expired_when_no_access_token_returned(settings):
@@ -577,8 +597,8 @@ def test_refresh_raises_token_expired_when_no_access_token_returned(settings):
             ResanaTokenManager(user)._refresh()  # pylint: disable=protected-access
 
     user.refresh_from_db()
-    assert user.resana_access_token == ""
-    assert user.resana_refresh_token == ""
+    assert latest_token(user, "resana").access_token == ""
+    assert latest_token(user, "resana").refresh_token == ""
 
 
 def test_refresh_raises_token_expired_when_bridge_rejects_the_refreshed_session(
@@ -610,11 +630,11 @@ def test_refresh_raises_token_expired_when_bridge_rejects_the_refreshed_session(
             ResanaTokenManager(user)._refresh()  # pylint: disable=protected-access
 
     user.refresh_from_db()
-    assert user.resana_access_token == ""
-    assert user.resana_refresh_token == ""
-    assert user.resana_session_id == ""
-    assert user.resana_csrf_token == ""
-    assert user.resana_token_expires_at is None
+    assert latest_token(user, "resana").access_token == ""
+    assert latest_token(user, "resana").refresh_token == ""
+    assert latest_token(user, "resana").extra_info.get("resana_session_id", "") == ""
+    assert latest_token(user, "resana").extra_info.get("resana_csrf_token", "") == ""
+    assert latest_token(user, "resana").expires_at is None
 
 
 def test_refresh_raises_token_expired_when_bridge_response_is_malformed(settings):
@@ -639,7 +659,7 @@ def test_refresh_raises_token_expired_when_bridge_response_is_malformed(settings
             ResanaTokenManager(user)._refresh()  # pylint: disable=protected-access
 
     user.refresh_from_db()
-    assert user.resana_access_token == ""
+    assert latest_token(user, "resana").access_token == ""
 
 
 def test_refresh_keeps_the_tokens_on_a_bridge_server_error(settings):
@@ -657,7 +677,7 @@ def test_refresh_keeps_the_tokens_on_a_bridge_server_error(settings):
     )
 
     user.refresh_from_db()
-    assert decrypt_token(user.resana_refresh_token) == "old-off"
+    assert decrypt_token(latest_token(user, "resana").refresh_token) == "old-off"
     assert ResanaTokenManager(user).is_connected()
 
 
@@ -699,8 +719,13 @@ def test_concurrent_refresh_loser_must_not_clobber_the_winners_tokens(settings):
         assert ResanaTokenManager(user_b).get_valid_token() == new_access
 
     user_a.refresh_from_db()
-    assert decrypt_token(user_a.resana_refresh_token) == "new-off"
-    assert decrypt_token(user_a.resana_session_id) == "new-sess"
+    assert decrypt_token(latest_token(user_a, "resana").refresh_token) == "new-off"
+    assert (
+        decrypt_token(
+            latest_token(user_a, "resana").extra_info.get("resana_session_id", "")
+        )
+        == "new-sess"
+    )
     assert ResanaTokenManager(user_a).is_connected()
 
 
@@ -933,7 +958,7 @@ def test_refresh_still_expires_tokens_when_keycloak_error_body_is_not_an_object(
             ResanaTokenManager(user)._refresh()  # pylint: disable=protected-access
 
     user.refresh_from_db()
-    assert user.resana_refresh_token == ""
+    assert latest_token(user, "resana").refresh_token == ""
 
 
 @pytest.mark.parametrize("exp", ["soon", 10**20])
@@ -989,7 +1014,7 @@ def test_describe_tokens_access_token_without_expiry_will_be_refreshed():
 def test_refresh_logs_an_access_token_without_expiry(settings):
     """The refresh start log doesn't present a dateless access token as valid."""
     user = _make_user_with_migrator_tokens(settings)
-    user.resana_token_expires_at = None
+    set_token(user, "resana", expires_at=None)
 
     mock_logger = _refresh_with(user, keycloak_response={"access_token": "kc"})
 
@@ -998,3 +1023,59 @@ def test_refresh_logs_an_access_token_without_expiry(settings):
         "(will be refreshed), offline token expiry unreadable, refreshing with "
         "the offline token"
     )
+
+
+# ---------------------------------------------------------------------------
+# Logins kept as history
+# ---------------------------------------------------------------------------
+
+
+def test_connect_stores_a_new_login_beside_the_older_ones(settings):
+    """A login adds a credential: the older one is kept, unchanged."""
+    settings.OIDC_TOKENS_ENCRYPTION_KEY = _fernet_key()
+    user = _make_user(access="old-access", refresh="old-off")
+    older = latest_token(user, "resana")
+
+    ResanaTokenManager.connect(
+        user,
+        offline_token="new-off",
+        access_token=_make_access_jwt(),
+        session_id="sess-id",
+        csrf_token="csrf-value",
+    )
+
+    assert user.tokens.filter(backend="resana").count() == 2
+    assert decrypt_token(latest_token(user, "resana").refresh_token) == "new-off"
+    older.refresh_from_db()
+    assert decrypt_token(older.refresh_token) == "old-off"
+
+
+def test_a_manager_given_a_credential_keeps_it_after_a_newer_login(settings):
+    """A run goes on with the credential it started with."""
+    settings.OIDC_TOKENS_ENCRYPTION_KEY = _fernet_key()
+    user = _make_user(
+        access="run-access",
+        refresh="run-off",
+        expires_at=timezone.now() + timedelta(hours=2),
+    )
+    used_by_the_run = latest_token(user, "resana")
+    ResanaTokenManager.connect(
+        user,
+        offline_token="new-off",
+        access_token=_make_access_jwt(),
+        session_id="sess-id",
+        csrf_token="csrf-value",
+    )
+
+    assert ResanaTokenManager(user, used_by_the_run).get_valid_token() == "run-access"
+
+
+def test_a_user_who_never_logged_in_must_log_in(settings):
+    """No credential stored: expired, and none is created."""
+    settings.OIDC_TOKENS_ENCRYPTION_KEY = _fernet_key()
+    user = _make_user()
+
+    with pytest.raises(ResanaTokenExpired):
+        ResanaTokenManager(user).get_valid_token()
+
+    assert not user.tokens.exists()

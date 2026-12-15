@@ -15,6 +15,7 @@ from core.models import (
     ExtraTaskInfo,
     MigrationRun,
     Token,
+    User,
     Workspace,
     current_run_status,
     prefetch_migration_runs_by_relevance,
@@ -40,10 +41,18 @@ def _run(workspace, task, user=None):
     )
 
 
+def _legacy_user(**columns):
+    """A user with credentials in the User columns, as before Token."""
+    user = factories.UserFactory()
+    User.objects.filter(pk=user.pk).update(**columns)
+    user.refresh_from_db()
+    return user
+
+
 def test_copy_stores_generic_tokens_and_keeps_user_columns():
     """Existing credentials become Token rows. The user columns stay."""
     expires_at = timezone.now() + timedelta(hours=1)
-    user = factories.UserFactory(
+    user = _legacy_user(
         resana_access_token="enc-access",
         resana_refresh_token="enc-refresh",
         resana_session_id="enc-session",
@@ -78,7 +87,7 @@ def test_copy_builds_one_run_per_stored_task():
     """The latest task keeps the workspace columns. Earlier ones stay history."""
     earlier = timezone.now() - timedelta(days=2)
     later = timezone.now() - timedelta(days=1)
-    user = factories.UserFactory(
+    user = _legacy_user(
         resana_access_token="enc-access",
         resana_refresh_token="enc-refresh",
         oidc_access_token="oidc-access",

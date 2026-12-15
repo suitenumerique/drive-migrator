@@ -14,6 +14,7 @@ from cryptography.fernet import InvalidToken
 
 from core.backends.source import SourceTokenExpired
 from core.encryption import decrypt_token, encrypt_token
+from core.models import Token
 from core.sources.resana.migrator_auth import (
     MigratorClient,
     bridge_session_url,
@@ -37,17 +38,13 @@ NO_OFFLINE_TOKEN_BUFFER_SECONDS = 10 * 60
 # DINUM client), long before the access token (3 h) needs a refresh. Wide, so a
 # single long download can't step over the whole refresh window.
 OFFLINE_REFRESH_BUFFER_SECONDS = 30 * 60
-# Upper bound on how long one worker may hold the per-user refresh lock: covers
-# the two upstream calls (Keycloak + bridge, 30s timeout each) with margin.
+# Upper bound on how long one worker may hold the per-credential refresh lock:
+# covers the two upstream calls (Keycloak + bridge, 30s timeout each) with margin.
 REFRESH_LOCK_TIMEOUT_SECONDS = 90
-RESANA_TOKEN_FIELDS = (
-    "resana_access_token",
-    "resana_refresh_token",
-    "resana_session_id",
-    "resana_csrf_token",
-    "resana_token_expires_at",
-)
-RESANA_TOKEN_CLEAR_FIELDS = RESANA_TOKEN_FIELDS + ("updated_at",)
+TOKEN_FIELDS = ("access_token", "refresh_token", "expires_at", "extra_info")
+# Keys of Token.extra_info, as copied from the User columns by migration 0036.
+SESSION_ID_KEY = "resana_session_id"
+CSRF_TOKEN_KEY = "resana_csrf_token"  # noqa: S105
 OFFLINE_EXPIRY_ERRORS = (
     jwt.PyJWTError,
     InvalidToken,
@@ -94,16 +91,64 @@ def migrator_client_from_settings() -> MigratorClient:
 
 
 class ResanaTokenManager:
-    def __init__(self, user):
+    """Use and refresh token, a Resana credential of user.
+
+    By default the credential of the user's last login. A run passes its own,
+    so that a login during the run does not change the credential it uses.
+    Without any, an unsaved empty Token stands for it: no token is stored.
+    """
+
+    def __init__(self, user, token: Token | None = None):
         self.user = user
+        self.token = (
+            token
+            or Token.objects.latest_for(user, Token.Backend.RESANA)
+            or Token(user=user, backend=Token.Backend.RESANA)
+        )
+
+    @classmethod
+    def connect(  # noqa: PLR0913  # pylint: disable=too-many-arguments
+        cls,
+        user,
+        *,
+        offline_token: str,
+        access_token: str,
+        session_id: str,
+        csrf_token: str,
+    ) -> "ResanaTokenManager":
+        """Store the credential of a new login, kept beside the older ones."""
+        manager = cls(user, Token(user=user, backend=Token.Backend.RESANA))
+        manager.store_tokens(
+            offline_token=offline_token,
+            access_token=access_token,
+            session_id=session_id,
+            csrf_token=csrf_token,
+        )
+        return manager
+
+    def _is_stored(self) -> bool:
+        return not self.token._state.adding  # noqa: SLF001  # pylint: disable=protected-access
+
+    def _reload(self) -> None:
+        """Read what another process stored meanwhile, if anything is stored."""
+        if self._is_stored():
+            self.token.refresh_from_db(fields=TOKEN_FIELDS)
+
+    def _save(self) -> None:
+        if not self._is_stored():
+            self.token.save()
+        else:
+            self.token.save(update_fields=(*TOKEN_FIELDS, "updated_at"))
 
     def describe_tokens(self) -> str:
         """Describe the stored tokens and their lifetime for logs, never their value."""
         access = "access token missing"
-        if self.user.resana_access_token:
-            access = f"access token present, {describe_access_expiry(self.user.resana_token_expires_at)}"
+        if self.token.access_token:
+            access = (
+                f"access token present, {describe_access_expiry(self.token.expires_at)}"
+            )
         offline = "offline token missing"
-        if self.user.resana_refresh_token:
+        if self.token.refresh_token:
             offline = f"offline token present, {self._describe_offline_expiry()}"
         return f"Resana tokens for user {self.user.id}: {access}; {offline}"
 
@@ -117,7 +162,7 @@ class ResanaTokenManager:
 
     def _offline_claims(self) -> dict:
         return jwt.decode(
-            decrypt_token(self.user.resana_refresh_token),
+            decrypt_token(self.token.refresh_token),
             options={"verify_signature": False},
         )
 
@@ -131,16 +176,17 @@ class ResanaTokenManager:
         """Return True if an access token and the offline token renewing it are
         stored (regardless of validity). An access token kept alone for its
         last minutes can't be renewed: the user must log in again."""
-        return bool(self.user.resana_access_token and self.user.resana_refresh_token)
+        return bool(self.token.access_token and self.token.refresh_token)
 
     def clear_tokens(self) -> None:
-        """Remove all stored Resana tokens, marking the user as disconnected."""
-        self.user.resana_access_token = ""
-        self.user.resana_refresh_token = ""
-        self.user.resana_session_id = ""
-        self.user.resana_csrf_token = ""
-        self.user.resana_token_expires_at = None
-        self.user.save(update_fields=RESANA_TOKEN_CLEAR_FIELDS)
+        """Remove the secrets of this credential, which is kept as history."""
+        if not self._is_stored():
+            return
+        self.token.access_token = ""
+        self.token.refresh_token = ""
+        self.token.expires_at = None
+        self.token.extra_info = {}
+        self._save()
 
     def store_tokens(
         self,
@@ -154,20 +200,22 @@ class ResanaTokenManager:
 
         expires_at is read from the bridge's interstis_access token itself.
         """
-        self.user.resana_refresh_token = encrypt_token(offline_token)
-        self.user.resana_access_token = encrypt_token(access_token)
-        self.user.resana_session_id = encrypt_token(session_id)
-        self.user.resana_csrf_token = encrypt_token(csrf_token)
-        self.user.resana_token_expires_at = _token_expires_at(access_token)
-        self.user.save(update_fields=RESANA_TOKEN_FIELDS)
+        self.token.refresh_token = encrypt_token(offline_token)
+        self.token.access_token = encrypt_token(access_token)
+        self.token.expires_at = _token_expires_at(access_token)
+        self.token.extra_info = {
+            SESSION_ID_KEY: encrypt_token(session_id),
+            CSRF_TOKEN_KEY: encrypt_token(csrf_token),
+        }
+        self._save()
 
     def get_session_id(self) -> str:
         """Return the decrypted PHPSESSID for the legacy portal routes."""
-        return decrypt_token(self.user.resana_session_id)
+        return decrypt_token(self.token.extra_info.get(SESSION_ID_KEY, ""))
 
     def get_csrf_token(self) -> str:
         """Return the decrypted csrfToken for the legacy portal's X-CSRF-TOKEN header."""
-        return decrypt_token(self.user.resana_csrf_token)
+        return decrypt_token(self.token.extra_info.get(CSRF_TOKEN_KEY, ""))
 
     def ensure_offline_token(self) -> None:
         """Before a long task locks anything: refresh now an offline token close
@@ -183,9 +231,9 @@ class ResanaTokenManager:
         The stored tokens are then cleared, except an access token that still
         works: get_token_for_cleanup can still use it to unlock the workspace.
 
-        Refreshes are serialized per user: concurrent workers (e.g. several
-        workspace exports) would otherwise each submit the same offline token,
-        and the loser would clear the tokens the winner just stored.
+        Refreshes are serialized per credential: concurrent workers (e.g.
+        several workspace exports) would otherwise each submit the same offline
+        token, and the loser would clear the tokens the winner just stored.
         """
         try:
             return self._get_valid_token(require_offline_token)
@@ -197,31 +245,31 @@ class ResanaTokenManager:
             ) from exc
 
     def _get_valid_token(self, require_offline_token: bool) -> str:
-        # Another process may have refreshed since this user was loaded (the
+        # Another process may have refreshed since this token was loaded (the
         # keep-alive CronJob, another worker): use its longer-lived token, and
         # don't take the refresh lock for a refresh already made.
-        self.user.refresh_from_db(fields=RESANA_TOKEN_FIELDS)
+        self._reload()
         if (
             self._token_is_fresh()
             and self._offline_token_is_fresh()
-            and (self.user.resana_refresh_token or not require_offline_token)
+            and (self.token.refresh_token or not require_offline_token)
         ):
-            return decrypt_token(self.user.resana_access_token)
+            return decrypt_token(self.token.access_token)
 
         with cache.lock(
-            f"resana:refresh:{self.user.pk}", timeout=REFRESH_LOCK_TIMEOUT_SECONDS
+            f"resana:refresh:{self.token.pk}", timeout=REFRESH_LOCK_TIMEOUT_SECONDS
         ):
             # Another worker may have refreshed while we waited for the lock.
-            self.user.refresh_from_db(fields=RESANA_TOKEN_FIELDS)
+            self._reload()
             # An access token that still works is kept, for the cleanup of the
             # run this failure stops, or of another run of the same user.
             keep_access_token = self._access_token_works()
-            if require_offline_token and not self.user.resana_refresh_token:
+            if require_offline_token and not self.token.refresh_token:
                 if not keep_access_token:
                     self.clear_tokens()
                 raise ResanaTokenExpired("No Resana offline token is stored.")
             if not self._token_is_fresh():
-                if not self.user.resana_refresh_token:
+                if not self.token.refresh_token:
                     if not keep_access_token:
                         self.clear_tokens()
                     raise ResanaTokenExpired(
@@ -234,7 +282,7 @@ class ResanaTokenManager:
                 else:
                     self._refresh_ahead()
 
-        return decrypt_token(self.user.resana_access_token)
+        return decrypt_token(self.token.access_token)
 
     def get_token_for_cleanup(self) -> str:
         """After a failed run: a refreshed access token if possible, else the
@@ -242,27 +290,27 @@ class ResanaTokenManager:
         try:
             return self.get_valid_token()
         except (ResanaTokenExpired, requests.RequestException):
-            self.user.refresh_from_db(fields=RESANA_TOKEN_FIELDS)
-            if self.user.resana_access_token and self._access_token_works():
-                return decrypt_token(self.user.resana_access_token)
+            self._reload()
+            if self.token.access_token and self._access_token_works():
+                return decrypt_token(self.token.access_token)
             raise
 
     def _access_token_works(self) -> bool:
-        expires_at = self.user.resana_token_expires_at
+        expires_at = self.token.expires_at
         return expires_at is not None and timezone.now() < expires_at
 
     def _token_is_fresh(self) -> bool:
-        expires_at = self.user.resana_token_expires_at
+        expires_at = self.token.expires_at
         buffer = timedelta(
             seconds=REFRESH_BUFFER_SECONDS
-            if self.user.resana_refresh_token
+            if self.token.refresh_token
             else NO_OFFLINE_TOKEN_BUFFER_SECONDS
         )
         return expires_at is not None and timezone.now() < expires_at - buffer
 
     def _offline_token_is_fresh(self) -> bool:
         """Without a readable deadline, only the access token expiry matters."""
-        if not self.user.resana_refresh_token:
+        if not self.token.refresh_token:
             return True
         try:
             claims = self._offline_claims()
@@ -289,7 +337,7 @@ class ResanaTokenManager:
                 "Resana token refresh ahead failed for user %s: keeping the "
                 "access token, which %s",
                 self.user.id,
-                describe_access_expiry(self.user.resana_token_expires_at),
+                describe_access_expiry(self.token.expires_at),
             )
 
     def _refresh_before_task(self, keep_access_token: bool) -> None:
@@ -316,8 +364,8 @@ class ResanaTokenManager:
         submitted again.
         """
         if keep_access_token:
-            self.user.resana_refresh_token = ""
-            self.user.save(update_fields=("resana_refresh_token", "updated_at"))
+            self.token.refresh_token = ""
+            self._save()
         else:
             self.clear_tokens()
         return ResanaTokenExpired(message)
@@ -333,10 +381,10 @@ class ResanaTokenManager:
             "Resana token refresh for user %s: access token %s, offline token %s, "
             "refreshing with the offline token",
             self.user.id,
-            describe_access_expiry(self.user.resana_token_expires_at),
+            describe_access_expiry(self.token.expires_at),
             self._describe_offline_expiry(),
         )
-        offline_token = decrypt_token(self.user.resana_refresh_token)
+        offline_token = decrypt_token(self.token.refresh_token)
         try:
             token_response = refresh_offline_token(
                 settings.RESANA_KEYCLOAK_ENDPOINT,
@@ -401,7 +449,7 @@ class ResanaTokenManager:
             "Resana token refresh succeeded for user %s: new access token %s, "
             "offline token %s, %s",
             self.user.id,
-            describe_access_expiry(self.user.resana_token_expires_at),
+            describe_access_expiry(self.token.expires_at),
             "rotated" if new_offline != offline_token else "unchanged",
             self._describe_offline_expiry(),
         )

@@ -269,6 +269,7 @@ def export(self, data):  # pylint: disable=unused-argument
         user,
         resana=workspace.source_type == "resana",
         drive=run.destination == "drive",
+        run=run,
     )
 
     source_backend = SourceManager().get_backend()

@@ -203,6 +203,20 @@ class ResanaSourceBackend(AbstractSourceBackend):
 
     def __init__(self):
         self._user = None
+        self._token = None
+
+    def _use_user(self, user) -> None:
+        """Act for user, with the credential of their last login."""
+        self._user = user
+        self._token = None
+
+    def _use_run(self, run) -> None:
+        """Act for run, with its own credential."""
+        self._user = run.user
+        self._token = run.resana_credential()
+
+    def _manager(self) -> ResanaTokenManager:
+        return ResanaTokenManager(self._user, self._token)
 
     def _get_client(self) -> InterstisClient:
         """Return an authenticated InterstisClient for the current user context.
@@ -214,13 +228,13 @@ class ResanaSourceBackend(AbstractSourceBackend):
                 "No user context set on ResanaSourceBackend. "
                 "Call get_workspaces() or get_workspace_structure() first."
             )
-        token = ResanaTokenManager(self._user).get_valid_token()
+        token = self._manager().get_valid_token()
         return InterstisClient(token)
 
     def _get_members_client(
         self, access_token: str | None = None
     ) -> ResanaMembersClient:
-        manager = ResanaTokenManager(self._user)
+        manager = self._manager()
         return ResanaMembersClient(
             access_token=(
                 manager.get_valid_token() if access_token is None else access_token
@@ -231,7 +245,7 @@ class ResanaSourceBackend(AbstractSourceBackend):
         )
 
     def _get_lock_client(self, access_token: str | None = None) -> ResanaLockClient:
-        manager = ResanaTokenManager(self._user)
+        manager = self._manager()
         return ResanaLockClient(
             access_token=(
                 manager.get_valid_token() if access_token is None else access_token
@@ -250,7 +264,7 @@ class ResanaSourceBackend(AbstractSourceBackend):
         role, so Lecteur/Contributeur-only workspaces are filtered out here using
         the PHP portal's role data (not exposed by the GED API).
         """
-        self._user = user
+        self._use_user(user)
         client = self._get_client()
         members_client = self._get_members_client()
         # The role listing has no GED uuid: join it through the PHP slug, since
@@ -307,8 +321,8 @@ class ResanaSourceBackend(AbstractSourceBackend):
 
         The ids are portal numeric ids, hence `portal_organization_ids`.
         """
-        self._user = user
-        ResanaTokenManager(user).ensure_offline_token()
+        self._use_user(user)
+        self._manager().ensure_offline_token()
         entries = self._get_members_client().get_administered_organizations()
         logger.info(
             "getPerimetre returned %s entries for user %s: %s",
@@ -354,8 +368,8 @@ class ResanaSourceBackend(AbstractSourceBackend):
         `members` out of raw_data so the stored list is kept; an empty list
         is a real answer and replaces it.
         """
-        self._user = user
-        ResanaTokenManager(user).ensure_offline_token()
+        self._use_user(user)
+        self._manager().ensure_offline_token()
         members_client = self._get_members_client()
         entries = members_client.get_organization_workspaces(organization_id)
         uuid_by_slug, _ = _portal_workspace_maps(members_client)
@@ -500,7 +514,7 @@ class ResanaSourceBackend(AbstractSourceBackend):
         return slugs
 
     def get_workspace_structure(self, run) -> SourceFolder:
-        self._user = run.user
+        self._use_run(run)
         client = self._get_client()
         workspace = run.workspace
         root = self._explore_folder(workspace.source_id, "", client)
@@ -520,7 +534,7 @@ class ResanaSourceBackend(AbstractSourceBackend):
 
     def prepare_export(self, run, local_folder_path: str) -> None:
         workspace = run.workspace
-        self._user = run.user
+        self._use_run(run)
         client = self._get_members_client()
         slug = client.find_slug_by_workspace_uuid(workspace.source_id)
         if slug is None:
@@ -549,10 +563,10 @@ class ResanaSourceBackend(AbstractSourceBackend):
         restricted to exactly our account, we don't touch it again.
         """
         workspace = run.workspace
-        self._user = run.user
+        self._use_run(run)
         # A task that waited in the queue past the offline token idle timeout
         # must fail here, not hours later with the workspace left locked.
-        ResanaTokenManager(self._user).ensure_offline_token()
+        self._manager().ensure_offline_token()
         members_client = self._get_members_client()
         slug = members_client.find_slug_by_workspace_uuid(workspace.source_id)
         if slug is None:
@@ -626,11 +640,11 @@ class ResanaSourceBackend(AbstractSourceBackend):
         if slug is None:
             return
 
-        self._user = run.user
+        self._use_run(run)
         try:
             # Fetched once: in the last minute of the access token, a second
             # Keycloak timeout would outlast it.
-            token = ResanaTokenManager(self._user).get_token_for_cleanup()
+            token = self._manager().get_token_for_cleanup()
             lock_client = self._get_lock_client(access_token=token)
             members_client = self._get_members_client(access_token=token)
         except _FINALIZE_EXPORT_EXCEPTIONS:

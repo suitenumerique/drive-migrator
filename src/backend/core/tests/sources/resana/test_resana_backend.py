@@ -1,17 +1,22 @@
 """Tests for ResanaSourceBackend."""
 
 # pylint: disable=protected-access
+from datetime import timedelta
 from unittest.mock import MagicMock, patch
+
+from django.utils import timezone
 
 import pytest
 import requests
 
+from core import factories
 from core.backends.source import (
     AbstractSourceBackend,
     SourceFile,
     SourceFolder,
     SourceWorkspace,
 )
+from core.encryption import encrypt_token
 from core.models import MigrationRun
 from core.sources.resana.backend import ResanaSourceBackend
 from core.sources.resana.token_manager import ResanaTokenExpired
@@ -63,7 +68,7 @@ def test_get_client_uses_token_manager(settings):
         with patch("core.sources.resana.backend.InterstisClient") as mock_client:
             backend._get_client()
 
-    mock_tm.assert_called_once_with(user)
+    mock_tm.assert_called_once_with(user, None)
     mock_client.assert_called_once_with("tok")
 
 
@@ -880,7 +885,7 @@ def test_download_file_uses_stored_user(settings):
         with patch("core.sources.resana.backend.InterstisClient") as mock_client:
             backend.download_file(source_file, "/tmp/doc.pdf")
 
-    mock_tm.assert_called_once_with(user)
+    mock_tm.assert_called_once_with(user, None)
     mock_client.return_value.download_file.assert_called_once_with(
         "file-uuid", "/tmp/doc.pdf"
     )
@@ -979,11 +984,12 @@ def test_prepare_export_logs_warning_when_slug_not_found(settings):
 
 
 def test_prepare_export_uses_the_run_user_token(settings):
-    """prepare_export() authenticates via the user of the run."""
+    """prepare_export() authenticates with the credential of the run."""
     settings.RESANA_WEB_ENDPOINT = "https://resana-web.example.test"
     user = MagicMock()
     workspace = _make_workspace()
     workspace.title = "TEST Worskspace"
+    run = _run_of(workspace, user)
 
     with patch("core.sources.resana.backend.ResanaTokenManager") as mock_tm:
         mock_tm.return_value.get_valid_token.return_value = "tok"
@@ -991,14 +997,28 @@ def test_prepare_export_uses_the_run_user_token(settings):
         mock_tm.return_value.get_csrf_token.return_value = "csrf-value"
         with patch("core.sources.resana.backend.ResanaMembersClient") as mock_client:
             _patch_members_client(mock_client)
-            ResanaSourceBackend().prepare_export(
-                _run_of(workspace, user), "/tmp/workdir"
-            )
+            ResanaSourceBackend().prepare_export(run, "/tmp/workdir")
 
-    mock_tm.assert_called_once_with(user)
+    mock_tm.assert_called_once_with(user, run.resana_credential.return_value)
     mock_client.assert_called_once_with(
         access_token="tok",
         session_id="sess-id",
         csrf_token="csrf-value",
         base_url="https://resana-web.example.test",
     )
+
+
+def test_a_run_without_its_own_credential_does_not_use_the_user_login():
+    """A run with no Resana credential fails as expired, even when the user
+    has logged in since: it never borrows another login."""
+    user = factories.UserFactory(
+        resana_access_token=encrypt_token("other-login"),
+        resana_refresh_token=encrypt_token("other-offline"),
+        resana_token_expires_at=timezone.now() + timedelta(hours=2),
+    )
+    run = factories.MigrationRunFactory(user=user, source_token=None)
+    backend = ResanaSourceBackend()
+    backend._use_run(run)
+
+    with pytest.raises(ResanaTokenExpired):
+        backend._get_client()

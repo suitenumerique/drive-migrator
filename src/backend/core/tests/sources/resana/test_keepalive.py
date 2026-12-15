@@ -11,16 +11,15 @@ from django.utils import timezone
 import jwt
 import pytest
 import requests
-from celery import states
 from cryptography.fernet import Fernet
 
 from core.encryption import decrypt_token, encrypt_token
-from core.factories import ExtraTaskInfoFactory, UserFactory
-from core.models import User
+from core.factories import MigrationRunFactory, UserFactory, latest_token, set_token
+from core.models import MigrationRun, Token, User
 from core.sources.resana import token_manager
 from core.sources.resana.keepalive import (
     keep_resana_sessions_alive,
-    users_with_active_resana_migration,
+    tokens_of_active_resana_migrations,
 )
 from core.sources.resana.token_manager import ResanaTokenManager
 
@@ -87,14 +86,30 @@ def _connected_user(offline_expires_in: timedelta = timedelta(minutes=10)) -> Us
     )
 
 
-def _migration(
-    user: User, status: str = states.PENDING, source_type: str = "resana"
-) -> None:
-    """Record a migration of the user from a source, in the given task state."""
-    ExtraTaskInfoFactory(
+def _connected_user_login(user: User) -> None:
+    """A new Resana login of user, stored beside the older ones."""
+    Token.objects.create(
         user=user,
-        task_result__status=status,
+        backend=Token.Backend.RESANA,
+        access_token=encrypt_token("newer-access"),
+        refresh_token=encrypt_token(_offline_jwt_expiring_in(timedelta(hours=1))),
+        expires_at=timezone.now() + timedelta(hours=2),
+    )
+
+
+def _migration(
+    user: User, status: str = MigrationRun.Status.PENDING, source_type: str = "resana"
+) -> None:
+    """Record a run of the user from a source, with its Resana login if any."""
+    MigrationRunFactory(
+        user=user,
+        status=status,
         workspace__source_type=source_type,
+        source_token=(
+            latest_token(user, Token.Backend.RESANA)
+            if source_type == "resana"
+            else None
+        ),
     )
 
 
@@ -113,48 +128,71 @@ def _keycloak_refusal() -> requests.HTTPError:
     return requests.HTTPError("400 Bad Request", response=response)
 
 
-@pytest.mark.parametrize("status", [states.PENDING, states.STARTED])
-def test_users_with_active_resana_migration_selects_queued_and_running(
+@pytest.mark.parametrize("status", MigrationRun.IN_PROGRESS_STATUSES)
+def test_tokens_of_active_resana_migrations_selects_queued_and_running(
     status: str,
 ) -> None:
-    """A Resana migration waiting in the queue or running keeps its user alive."""
+    """A Resana run waiting in the queue or running keeps its login alive."""
     user = _connected_user()
     _migration(user, status=status)
 
-    assert list(users_with_active_resana_migration()) == [user]
+    assert list(tokens_of_active_resana_migrations()) == [
+        latest_token(user, Token.Backend.RESANA)
+    ]
 
 
-@pytest.mark.parametrize("status", [states.SUCCESS, states.FAILURE])
-def test_users_with_active_resana_migration_ignores_finished_migrations(
+@pytest.mark.parametrize(
+    "status",
+    [
+        MigrationRun.Status.SUCCESS,
+        MigrationRun.Status.FAILURE,
+        MigrationRun.Status.CLEARED,
+    ],
+)
+def test_tokens_of_active_resana_migrations_ignores_finished_migrations(
     status: str,
 ) -> None:
-    """Nothing needs the session of a user whose migrations are over."""
+    """Nothing needs the session of a run that is over."""
     _migration(_connected_user(), status=status)
 
-    assert not users_with_active_resana_migration().exists()
+    assert not tokens_of_active_resana_migrations().exists()
 
 
-def test_users_with_active_resana_migration_ignores_other_sources() -> None:
-    """A migration from another source does not use the Resana session."""
-    _migration(_connected_user(), source_type="osmose")
+def test_tokens_of_active_resana_migrations_ignores_other_sources() -> None:
+    """A run from another source does not use the Resana session."""
+    _migration(_connected_user(), source_type="filesystem")
 
-    assert not users_with_active_resana_migration().exists()
+    assert not tokens_of_active_resana_migrations().exists()
 
 
-def test_users_with_active_resana_migration_ignores_disconnected_users() -> None:
+def test_tokens_of_active_resana_migrations_ignores_disconnected_logins() -> None:
     """Without an offline token there is nothing to keep alive."""
-    _migration(UserFactory())
+    user = _connected_user()
+    set_token(user, Token.Backend.RESANA, refresh_token="")
+    _migration(user)
 
-    assert not users_with_active_resana_migration().exists()
+    assert not tokens_of_active_resana_migrations().exists()
 
 
-def test_users_with_active_resana_migration_lists_a_user_once() -> None:
-    """Several queued migrations of a user refresh the session only once."""
+def test_tokens_of_active_resana_migrations_keeps_the_login_of_the_run() -> None:
+    """A login after the run started does not replace the one the run uses."""
     user = _connected_user()
     _migration(user)
-    _migration(user, status=states.STARTED)
+    used = latest_token(user, Token.Backend.RESANA)
+    _connected_user_login(user)
 
-    assert list(users_with_active_resana_migration()) == [user]
+    assert list(tokens_of_active_resana_migrations()) == [used]
+
+
+def test_tokens_of_active_resana_migrations_lists_a_login_once() -> None:
+    """Several runs on the same login refresh the session only once."""
+    user = _connected_user()
+    _migration(user)
+    _migration(user, status=MigrationRun.Status.PROCESSING)
+
+    assert list(tokens_of_active_resana_migrations()) == [
+        latest_token(user, Token.Backend.RESANA)
+    ]
 
 
 def test_keep_alive_refreshes_an_offline_token_near_its_idle_deadline(
@@ -171,7 +209,7 @@ def test_keep_alive_refreshes_an_offline_token_near_its_idle_deadline(
 
     assert keycloak.call_count == 1
     user.refresh_from_db()
-    assert decrypt_token(user.resana_refresh_token) == new_offline
+    assert decrypt_token(latest_token(user, "resana").refresh_token) == new_offline
 
 
 def test_keep_alive_leaves_a_fresh_offline_token_alone(
@@ -185,7 +223,7 @@ def test_keep_alive_leaves_a_fresh_offline_token_alone(
 
     assert keycloak.call_count == 0
     user.refresh_from_db()
-    assert decrypt_token(user.resana_access_token) == "current-access"
+    assert decrypt_token(latest_token(user, "resana").access_token) == "current-access"
 
 
 def test_keep_alive_skips_users_without_active_migration(
@@ -210,8 +248,8 @@ def test_keep_alive_drops_a_refused_offline_token(
     keep_resana_sessions_alive()
 
     user.refresh_from_db()
-    assert user.resana_refresh_token == ""
-    assert user.resana_access_token != ""
+    assert latest_token(user, "resana").refresh_token == ""
+    assert latest_token(user, "resana").access_token != ""
 
 
 def test_keep_alive_clears_an_expired_session(
@@ -219,7 +257,7 @@ def test_keep_alive_clears_an_expired_session(
 ) -> None:
     """Once both tokens are dead, the session is cleared and logged expired."""
     user = _connected_user()
-    user.resana_token_expires_at = timezone.now() - timedelta(minutes=1)
+    set_token(user, "resana", expires_at=timezone.now() - timedelta(minutes=1))
     user.save()
     _migration(user)
     keycloak.side_effect = _keycloak_refusal()
@@ -228,7 +266,7 @@ def test_keep_alive_clears_an_expired_session(
         keep_resana_sessions_alive()
 
     user.refresh_from_db()
-    assert user.resana_access_token == ""
+    assert latest_token(user, "resana").access_token == ""
     assert _events(caplog) == [("resana_session_expired", str(user.id))]
 
 
@@ -264,20 +302,20 @@ def test_keep_alive_network_error_keeps_the_tokens(keycloak: Mock) -> None:
     """Keycloak unreachable: the tokens stay for the next pass, 15 min later."""
     user = _connected_user()
     _migration(user)
-    stored = user.resana_refresh_token
+    stored = latest_token(user, "resana").refresh_token
     keycloak.side_effect = requests.ConnectionError("down")
 
     keep_resana_sessions_alive()
 
     assert keycloak.call_count == 1
     user.refresh_from_db()
-    assert user.resana_refresh_token == stored
+    assert latest_token(user, "resana").refresh_token == stored
 
 
 def test_keep_resana_sessions_alive_command_logs_the_users_count(
     keycloak: Mock, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The CronJob command runs a pass and logs how many users it covers."""
+    """The CronJob command runs a pass and logs how many logins it covers."""
     _migration(_connected_user(offline_expires_in=timedelta(minutes=50)))
 
     with caplog.at_level(logging.INFO, logger=LOGGER_NAME):
@@ -286,4 +324,4 @@ def test_keep_resana_sessions_alive_command_logs_the_users_count(
     assert keycloak.call_count == 0
     [record] = [r for r in caplog.records if r.name == LOGGER_NAME]
     assert record.getMessage() == "resana_sessions_keepalive"
-    assert record.users == 1
+    assert record.tokens == 1

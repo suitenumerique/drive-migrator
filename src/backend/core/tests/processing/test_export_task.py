@@ -938,7 +938,12 @@ def test_export_logs_token_status_before_migrating(workspace, user, run):
         _run_export(run)
 
     mock_log.assert_called_once_with(
-        ANY, "Before migrating workspace ws-1", user, resana=True, drive=True
+        ANY,
+        "Before migrating workspace ws-1",
+        user,
+        resana=True,
+        drive=True,
+        run=run,
     )
 
 
@@ -951,5 +956,10 @@ def test_export_logs_token_status_only_for_used_services(workspace, user, run):
         _run_export(run)
 
     mock_log.assert_called_once_with(
-        ANY, "Before migrating workspace ws-1", user, resana=False, drive=False
+        ANY,
+        "Before migrating workspace ws-1",
+        user,
+        resana=False,
+        drive=False,
+        run=run,
     )

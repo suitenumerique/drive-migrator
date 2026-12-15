@@ -12,7 +12,7 @@ from cryptography.fernet import Fernet
 from freezegun import freeze_time
 
 from core.encryption import decrypt_token, encrypt_token
-from core.factories import UserFactory
+from core.factories import UserFactory, latest_token, set_token
 from core.sources.resana.token_manager import ResanaTokenExpired, ResanaTokenManager
 
 pytestmark = pytest.mark.django_db
@@ -123,7 +123,7 @@ def test_get_valid_token_refreshes_ahead_of_the_offline_token_idle_timeout(setti
     mock_keycloak.assert_called_once()
     assert token == new_access
     user.refresh_from_db()
-    assert decrypt_token(user.resana_refresh_token) == new_offline
+    assert decrypt_token(latest_token(user, "resana").refresh_token) == new_offline
 
 
 def test_get_valid_token_does_not_refresh_while_the_offline_token_has_time_left(
@@ -160,7 +160,7 @@ def test_get_valid_token_does_not_refresh_an_offline_token_without_readable_expi
 ):
     """Without a readable deadline, only the access token expiry triggers a refresh."""
     user = _make_user_with_idle_offline_token(settings, timedelta(minutes=5))
-    user.resana_refresh_token = encrypt_token(offline_token)
+    set_token(user, "resana", refresh_token=encrypt_token(offline_token))
     user.save()
 
     token, mock_keycloak = _get_valid_token_with(user)
@@ -196,8 +196,10 @@ def test_get_valid_token_refreshes_a_short_lived_offline_token_at_half_life(
     """Near the offline session maximum lifespan, Keycloak issues tokens living
     less than the margin: they are refreshed at half life, not on every call."""
     user = _make_user_with_idle_offline_token(settings, timedelta(minutes=45))
-    user.resana_refresh_token = encrypt_token(
-        _offline_jwt_issued(issued_ago, expires_in)
+    set_token(
+        user,
+        "resana",
+        refresh_token=encrypt_token(_offline_jwt_issued(issued_ago, expires_in)),
     )
     user.save()
 
@@ -216,9 +218,14 @@ def test_refused_refresh_ahead_keeps_the_access_token(settings):
 
     assert token == "current-access"
     user.refresh_from_db()
-    assert decrypt_token(user.resana_access_token) == "current-access"
-    assert decrypt_token(user.resana_session_id) == "old-sess"
-    assert user.resana_refresh_token == ""
+    assert decrypt_token(latest_token(user, "resana").access_token) == "current-access"
+    assert (
+        decrypt_token(
+            latest_token(user, "resana").extra_info.get("resana_session_id", "")
+        )
+        == "old-sess"
+    )
+    assert latest_token(user, "resana").refresh_token == ""
     assert not ResanaTokenManager(user).is_connected()
 
 
@@ -239,7 +246,7 @@ def test_expired_access_token_after_a_refused_refresh_ahead_raises(settings):
     """When the kept access token finally expires, the user must log in again."""
     user = _make_user_with_idle_offline_token(settings, timedelta(minutes=5))
     _get_valid_token_with(user, keycloak_error=_keycloak_refusal())
-    user.resana_token_expires_at = timezone.now() - timedelta(seconds=1)
+    set_token(user, "resana", expires_at=timezone.now() - timedelta(seconds=1))
     user.save()
 
     with pytest.raises(ResanaTokenExpired):
@@ -249,7 +256,7 @@ def test_expired_access_token_after_a_refused_refresh_ahead_raises(settings):
 def test_refresh_ahead_network_error_keeps_the_tokens(settings):
     """A Keycloak outage during a refresh ahead keeps every token, to retry later."""
     user = _make_user_with_idle_offline_token(settings, timedelta(minutes=5))
-    offline_before = decrypt_token(user.resana_refresh_token)
+    offline_before = decrypt_token(latest_token(user, "resana").refresh_token)
 
     token, _ = _get_valid_token_with(
         user, keycloak_error=requests.ConnectionError("down")
@@ -257,7 +264,7 @@ def test_refresh_ahead_network_error_keeps_the_tokens(settings):
 
     assert token == "current-access"
     user.refresh_from_db()
-    assert decrypt_token(user.resana_refresh_token) == offline_before
+    assert decrypt_token(latest_token(user, "resana").refresh_token) == offline_before
 
 
 def test_bridge_rejecting_a_refresh_ahead_keeps_the_access_token(settings):
@@ -270,7 +277,7 @@ def test_bridge_rejecting_a_refresh_ahead_keeps_the_access_token(settings):
 
     assert token == "current-access"
     user.refresh_from_db()
-    assert decrypt_token(user.resana_access_token) == "current-access"
+    assert decrypt_token(latest_token(user, "resana").access_token) == "current-access"
 
 
 def test_bridge_server_error_during_a_refresh_ahead_keeps_the_offline_token(
@@ -279,7 +286,7 @@ def test_bridge_server_error_during_a_refresh_ahead_keeps_the_offline_token(
     """A passing bridge 5xx is not a rejection: the offline token stays, to
     retry on the next call."""
     user = _make_user_with_idle_offline_token(settings, timedelta(minutes=5))
-    offline_before = decrypt_token(user.resana_refresh_token)
+    offline_before = decrypt_token(latest_token(user, "resana").refresh_token)
     server_error = requests.HTTPError("503 Service Unavailable")
     server_error.response = MagicMock(status_code=503)
 
@@ -287,7 +294,7 @@ def test_bridge_server_error_during_a_refresh_ahead_keeps_the_offline_token(
 
     assert token == "current-access"
     user.refresh_from_db()
-    assert decrypt_token(user.resana_refresh_token) == offline_before
+    assert decrypt_token(latest_token(user, "resana").refresh_token) == offline_before
 
 
 @freeze_time("2026-10-15 15:18:08")
@@ -376,7 +383,7 @@ def test_ensure_offline_token_raises_when_the_offline_token_is_refused(settings)
 
     user.refresh_from_db()
     assert not ResanaTokenManager(user).is_connected()
-    assert decrypt_token(user.resana_access_token) == "current-access"
+    assert decrypt_token(latest_token(user, "resana").access_token) == "current-access"
 
 
 def test_ensure_offline_token_refreshes_an_offline_token_close_to_its_deadline(
@@ -407,7 +414,7 @@ def test_ensure_offline_token_raises_without_offline_token(settings):
     """Without an offline token, the access token can't outlast its lifetime:
     the user must log in again before the task starts."""
     user = _make_user_with_idle_offline_token(settings, timedelta(minutes=30))
-    user.resana_refresh_token = ""
+    set_token(user, "resana", refresh_token="")
     user.save()
 
     with pytest.raises(ResanaTokenExpired):
@@ -415,7 +422,7 @@ def test_ensure_offline_token_raises_without_offline_token(settings):
 
     user.refresh_from_db()
     assert not ResanaTokenManager(user).is_connected()
-    assert decrypt_token(user.resana_access_token) == "current-access"
+    assert decrypt_token(latest_token(user, "resana").access_token) == "current-access"
 
 
 def test_ensure_offline_token_does_not_refresh_again_after_another_worker(settings):
@@ -440,7 +447,7 @@ def _make_user_in_the_last_minute(settings):
     """Build a user whose access token still works for 30 s, within the refresh
     buffer, with an offline token far from its idle deadline."""
     user = _make_user_with_idle_offline_token(settings, timedelta(minutes=45))
-    user.resana_token_expires_at = timezone.now() + timedelta(seconds=30)
+    set_token(user, "resana", expires_at=timezone.now() + timedelta(seconds=30))
     user.save()
     return user
 
@@ -454,21 +461,21 @@ def test_refused_refresh_in_the_last_minute_keeps_the_access_token(settings):
         _get_valid_token_with(user, keycloak_error=_keycloak_refusal())
 
     user.refresh_from_db()
-    assert decrypt_token(user.resana_access_token) == "current-access"
-    assert user.resana_refresh_token == ""
+    assert decrypt_token(latest_token(user, "resana").access_token) == "current-access"
+    assert latest_token(user, "resana").refresh_token == ""
 
 
 def test_missing_offline_token_in_the_last_minute_keeps_the_access_token(settings):
     """Without an offline token the run stops, keeping the working access token."""
     user = _make_user_in_the_last_minute(settings)
-    user.resana_refresh_token = ""
+    set_token(user, "resana", refresh_token="")
     user.save()
 
     with pytest.raises(ResanaTokenExpired):
         ResanaTokenManager(user).get_valid_token()
 
     user.refresh_from_db()
-    assert decrypt_token(user.resana_access_token) == "current-access"
+    assert decrypt_token(latest_token(user, "resana").access_token) == "current-access"
 
 
 def test_get_token_for_cleanup_uses_the_last_minute_of_the_access_token(settings):
@@ -511,8 +518,8 @@ def test_get_token_for_cleanup_refreshes_when_it_can(settings):
 def test_get_token_for_cleanup_raises_once_the_access_token_expired(settings):
     """An access token past its expiry is of no use: the tokens are cleared."""
     user = _make_user_in_the_last_minute(settings)
-    user.resana_refresh_token = ""
-    user.resana_token_expires_at = timezone.now() - timedelta(seconds=1)
+    set_token(user, "resana", refresh_token="")
+    set_token(user, "resana", expires_at=timezone.now() - timedelta(seconds=1))
     user.save()
 
     with pytest.raises(ResanaTokenExpired):
@@ -538,9 +545,9 @@ def test_get_token_for_cleanup_uses_the_last_minute_when_keycloak_is_down(settin
 
 def _make_user_with_five_minutes_left(settings, offline_token=True):
     user = _make_user_with_idle_offline_token(settings, timedelta(minutes=45))
-    user.resana_token_expires_at = timezone.now() + timedelta(minutes=5)
+    set_token(user, "resana", expires_at=timezone.now() + timedelta(minutes=5))
     if not offline_token:
-        user.resana_refresh_token = ""
+        set_token(user, "resana", refresh_token="")
     user.save()
     return user
 
@@ -570,12 +577,12 @@ def test_ensure_offline_token_goes_on_after_a_keycloak_blip(settings):
     """A network failure doesn't fail the task start while the offline token
     is still alive: the next calls refresh it ahead."""
     user = _make_user_with_idle_offline_token(settings, timedelta(minutes=5))
-    offline_before = decrypt_token(user.resana_refresh_token)
+    offline_before = decrypt_token(latest_token(user, "resana").refresh_token)
 
     _ensure_offline_token_with(user, keycloak_error=requests.ConnectionError("down"))
 
     user.refresh_from_db()
-    assert decrypt_token(user.resana_refresh_token) == offline_before
+    assert decrypt_token(latest_token(user, "resana").refresh_token) == offline_before
 
 
 def test_ensure_offline_token_raises_on_a_keycloak_blip_after_the_deadline(settings):

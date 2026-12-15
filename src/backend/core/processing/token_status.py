@@ -9,13 +9,22 @@ from core.destinations.drive.drive_backend import (
 from core.sources.resana.token_manager import ResanaTokenManager
 
 
-def log_token_status(logger, context: str, user, *, resana: bool, drive: bool):
+def log_token_status(  # noqa: PLR0913  # pylint: disable=too-many-arguments
+    logger, context: str, user, *, resana: bool, drive: bool, run=None
+):
     """Log the state and lifetime of the user's tokens for each service used:
     the Resana source, and Drive when it authenticates with the user's tokens.
+    Those of run when given, else those of the user's last logins.
     Never raises: a log must not fail the migration it documents."""
+    source_token = run.resana_credential() if run else None
     services = []
     if resana:
-        services.append(("Resana", lambda: ResanaTokenManager(user).describe_tokens()))
+        services.append(
+            (
+                "Resana",
+                lambda: ResanaTokenManager(user, source_token).describe_tokens(),
+            )
+        )
     if drive and uses_user_identity():
         service = (
             "Drive (Menshen)"

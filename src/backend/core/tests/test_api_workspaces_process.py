@@ -27,6 +27,7 @@ from core.api.views.workspaces_process import (
 from core.backends.destination import DestinationTokenExpired
 from core.destinations.drive.backend import DriveDestinationBackend
 from core.encryption import decrypt_token, encrypt_token
+from core.factories import latest_token
 from core.models import ExtraTaskInfo, MigrationRun, Workspace
 from core.retrying_session import _max_attempts_cap
 from core.sources.resana.token_manager import ResanaTokenExpired
@@ -309,7 +310,7 @@ def test_resana_keycloak_server_error_raises_source_unavailable():
 
     assert exc_info.value.detail["error_name"] == "SourceUnavailable"
     user.refresh_from_db()
-    assert decrypt_token(user.resana_refresh_token) == "old-offline"
+    assert decrypt_token(latest_token(user, "resana").refresh_token) == "old-offline"
 
 
 @override_settings(DRIVE_AUTH_MODE="service_account")
@@ -335,8 +336,8 @@ def test_resana_offline_token_refused_clears_tokens():
 
     assert exc_info.value.detail["error_name"] == "ResanaTokenRequired"
     user.refresh_from_db()
-    assert not user.resana_access_token
-    assert not user.resana_refresh_token
+    assert not latest_token(user, "resana").access_token
+    assert not latest_token(user, "resana").refresh_token
 
 
 @override_settings(DRIVE_AUTH_MODE="service_account")
@@ -388,8 +389,8 @@ def test_unreadable_resana_token_raises_resana_token_required():
 
     assert exc_info.value.detail["error_name"] == "ResanaTokenRequired"
     user.refresh_from_db()
-    assert not user.resana_access_token
-    assert not user.resana_refresh_token
+    assert not latest_token(user, "resana").access_token
+    assert not latest_token(user, "resana").refresh_token
 
 
 def test_non_resana_source_skips_token_check():

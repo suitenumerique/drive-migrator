@@ -15,7 +15,13 @@ import pytest
 from django_celery_results.models import TaskResult
 
 from core.admin import TaskResultListAdmin, UserAdmin, WorkspaceAdmin
-from core.factories import MigrationRunFactory, UserFactory, WorkspaceFactory
+from core.factories import (
+    MigrationRunFactory,
+    TokenFactory,
+    UserFactory,
+    WorkspaceFactory,
+    latest_token,
+)
 from core.models import (
     ExtraTaskInfo,
     MigrationRun,
@@ -51,7 +57,7 @@ def _connected_user():
 def test_reset_resana_connection_clears_resana_tokens_only():
     """reset_resana_connection clears Resana tokens and leaves Drive tokens untouched."""
     user = _connected_user()
-    previous_updated_at = user.updated_at
+    previous_updated_at = latest_token(user, "resana").updated_at
     user_admin = UserAdmin(User, admin.site)
 
     user_admin.reset_resana_connection(
@@ -59,15 +65,15 @@ def test_reset_resana_connection_clears_resana_tokens_only():
     )
 
     user.refresh_from_db()
-    assert user.resana_access_token == ""
-    assert user.resana_refresh_token == ""
-    assert user.resana_session_id == ""
-    assert user.resana_csrf_token == ""
-    assert user.resana_token_expires_at is None
+    assert latest_token(user, "resana").access_token == ""
+    assert latest_token(user, "resana").refresh_token == ""
+    assert latest_token(user, "resana").extra_info.get("resana_session_id", "") == ""
+    assert latest_token(user, "resana").extra_info.get("resana_csrf_token", "") == ""
+    assert latest_token(user, "resana").expires_at is None
     assert user.oidc_access_token == "drive-access"
     assert user.oidc_refresh_token == "drive-refresh"
     assert user.oidc_token_expires_at is not None
-    assert user.updated_at > previous_updated_at
+    assert latest_token(user, "resana").updated_at > previous_updated_at
 
 
 def test_reset_drive_connection_clears_drive_tokens_only():
@@ -82,10 +88,27 @@ def test_reset_drive_connection_clears_drive_tokens_only():
     assert user.oidc_access_token == ""
     assert user.oidc_refresh_token == ""
     assert user.oidc_token_expires_at is None
-    assert user.resana_access_token == "resana-access"
-    assert user.resana_refresh_token == "resana-refresh"
-    assert user.resana_token_expires_at is not None
+    assert latest_token(user, "resana").access_token == "resana-access"
+    assert latest_token(user, "resana").refresh_token == "resana-refresh"
+    assert latest_token(user, "resana").expires_at is not None
     assert user.updated_at > previous_updated_at
+
+
+def test_reset_resana_connection_clears_every_login_of_the_user():
+    """A run may still use an older login: its secrets go too, its row stays."""
+    user = _connected_user()
+    older = latest_token(user, "resana")
+    TokenFactory(user=user, backend="resana")
+    user_admin = UserAdmin(User, admin.site)
+
+    user_admin.reset_resana_connection(
+        _admin_request(), User.objects.filter(pk=user.pk)
+    )
+
+    older.refresh_from_db()
+    assert older.access_token == ""
+    assert latest_token(user, "resana").access_token == ""
+    assert user.tokens.filter(backend="resana").count() == 2
 
 
 def test_reset_resana_connection_applies_to_every_selected_user():
@@ -99,7 +122,7 @@ def test_reset_resana_connection_applies_to_every_selected_user():
 
     for user in users:
         user.refresh_from_db()
-        assert user.resana_access_token == ""
+        assert latest_token(user, "resana").access_token == ""
 
 
 def test_workspace_changelist_renders_with_a_run():

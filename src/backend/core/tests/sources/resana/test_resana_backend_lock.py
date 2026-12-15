@@ -859,7 +859,7 @@ def test_begin_export_locks_nothing_when_the_offline_token_is_no_longer_valid(
     with pytest.raises(ResanaTokenExpired):
         ResanaSourceBackend().begin_export(run)
 
-    mock_tm.assert_called_with(run.user)
+    mock_tm.assert_called_with(run.user, run.resana_credential.return_value)
     mock_lock.return_value.lock_workspace.assert_not_called()
     workspace.save.assert_not_called()
 

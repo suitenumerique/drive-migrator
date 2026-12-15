@@ -25,7 +25,7 @@ from core.api.views.resana_auth import (
     _store_pending_auth,
 )
 from core.encryption import decrypt_token, encrypt_token
-from core.factories import UserFactory
+from core.factories import UserFactory, latest_token
 from core.sources.resana.migrator_auth import MigratorClient
 
 pytestmark = pytest.mark.django_db
@@ -382,10 +382,20 @@ def test_callback_stores_tokens_and_redirects_to_success(settings):
     assert response.url == SUCCESS_URL
 
     user.refresh_from_db()
-    assert decrypt_token(user.resana_refresh_token) == "offline-tok"
-    assert decrypt_token(user.resana_access_token) == bridge_access
-    assert decrypt_token(user.resana_session_id) == "sess-id"
-    assert decrypt_token(user.resana_csrf_token) == "csrf-value"
+    assert decrypt_token(latest_token(user, "resana").refresh_token) == "offline-tok"
+    assert decrypt_token(latest_token(user, "resana").access_token) == bridge_access
+    assert (
+        decrypt_token(
+            latest_token(user, "resana").extra_info.get("resana_session_id", "")
+        )
+        == "sess-id"
+    )
+    assert (
+        decrypt_token(
+            latest_token(user, "resana").extra_info.get("resana_csrf_token", "")
+        )
+        == "csrf-value"
+    )
 
 
 def test_callback_clears_the_pending_auth_so_it_cannot_be_replayed(settings):

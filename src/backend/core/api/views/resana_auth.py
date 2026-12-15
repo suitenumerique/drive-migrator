@@ -104,7 +104,8 @@ def _complete_migrator_auth(user, code: str, code_verifier: str) -> None:
     except (requests.RequestException, ValueError) as exc:
         raise _AuthExchangeFailed("bridge_failed") from exc
 
-    ResanaTokenManager(user).store_tokens(
+    ResanaTokenManager.connect(
+        user,
         offline_token=offline_token,
         access_token=session["interstis_access"],
         session_id=session["plateformeSessionId"],
@@ -163,9 +164,8 @@ class ResanaAuthStatusView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        user = request.user
-        manager = ResanaTokenManager(user)
-        expires_at = user.resana_token_expires_at
+        manager = ResanaTokenManager(request.user)
+        expires_at = manager.token.expires_at
         return Response(
             {
                 "is_connected": manager.is_connected(),

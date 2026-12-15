@@ -32,6 +32,7 @@ from . import models
 from .models import (
     ExtraTaskInfo,
     MigrationRun,
+    Token,
     Workspace,
     current_run_status,
     outer_runs_by_relevance,
@@ -111,7 +112,9 @@ class UserAdmin(auth_admin.UserAdmin):
 
     def reset_resana_connection(self, request, queryset):
         for user in queryset:
-            ResanaTokenManager(user).clear_tokens()
+            # Every login of the user: a run may still use an older one.
+            for token in user.tokens.filter(backend=Token.Backend.RESANA):
+                ResanaTokenManager(user, token).clear_tokens()
         self.message_user(
             request, f"Resana connection reset for {queryset.count()} user(s)."
         )

@@ -27,9 +27,47 @@ class UserFactory(factory.django.DjangoModelFactory):
     oidc_token_expires_at = None
     drive_exchanged_token = ""
     drive_exchanged_token_expires_at = None
-    resana_access_token = ""
-    resana_refresh_token = ""
-    resana_token_expires_at = None
+
+    @classmethod
+    def _create(cls, model_class, *args, **kwargs):
+        """Store the tokens given as the former User columns (resana_*) as the
+        Token of the user's login on that platform."""
+        tokens = {
+            backend: {
+                field: kwargs.pop(argument)
+                for argument, field in arguments.items()
+                if argument in kwargs
+            }
+            for backend, arguments in _TOKEN_ARGUMENTS.items()
+        }
+        user = super()._create(model_class, *args, **kwargs)
+        for backend, fields in tokens.items():
+            extra_info = {
+                key: fields.pop(key) for key in list(fields) if key in _EXTRA_INFO_KEYS
+            }
+            if any(fields.values()) or any(extra_info.values()):
+                models.Token.objects.create(
+                    user=user, backend=backend, extra_info=extra_info, **fields
+                )
+        return user
+
+
+# UserFactory arguments named after the former User columns, by Token backend.
+_TOKEN_ARGUMENTS = {
+    models.Token.Backend.RESANA: {
+        "resana_access_token": "access_token",
+        "resana_refresh_token": "refresh_token",
+        "resana_token_expires_at": "expires_at",
+        "resana_session_id": "resana_session_id",
+        "resana_csrf_token": "resana_csrf_token",
+    },
+}
+_EXTRA_INFO_KEYS = {"resana_session_id", "resana_csrf_token"}
+
+
+def latest_token(user, backend: str):
+    """The Token of user's last login on backend, read again from the database."""
+    return models.Token.objects.latest_for(user, backend)
 
 
 class OrganizationFactory(factory.django.DjangoModelFactory):
@@ -95,3 +133,17 @@ class MigrationRunFactory(factory.django.DjangoModelFactory):
     workspace = factory.SubFactory(WorkspaceFactory)
     user = factory.SubFactory(UserFactory)
     destination = "drive"
+
+
+def set_token(user, backend: str, **fields):
+    """Change the Token of user's last login on backend, created if none, as
+    the former User columns were changed: fields named after Token's, or after
+    the keys of its extra_info."""
+    token = latest_token(user, backend) or models.Token(user=user, backend=backend)
+    for name, value in fields.items():
+        if name in _EXTRA_INFO_KEYS:
+            token.extra_info[name] = value
+        else:
+            setattr(token, name, value)
+    token.save()
+    return token

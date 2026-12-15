@@ -4,7 +4,7 @@ from django.utils import timezone
 
 import pytest
 
-from core.factories import UserFactory
+from core.factories import UserFactory, latest_token
 
 pytestmark = pytest.mark.django_db
 
@@ -42,7 +42,8 @@ def test_resana_tokens_persist_to_db():
 
 
 def test_resana_tokens_factory_defaults():
-    """Factory-created users start with empty Resana tokens."""
+    """Tokens given to the factory are stored as the user's Resana login."""
     user = UserFactory(resana_access_token="tok", resana_refresh_token="ref")
-    assert user.resana_access_token == "tok"
-    assert user.resana_refresh_token == "ref"
+    token = latest_token(user, "resana")
+    assert token.access_token == "tok"
+    assert token.refresh_token == "ref"
