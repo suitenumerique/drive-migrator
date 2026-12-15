@@ -40,9 +40,22 @@ from .models import (
 )
 
 
+class TokenAdminInline(admin.TabularInline):
+    """The user's logins, latest first: their dates only, never their secrets."""
+
+    model = models.Token
+    can_delete = False
+    fields = ["created_at", "backend", "expires_at", "updated_at"]
+    readonly_fields = fields
+    ordering = ["-created_at"]
+    max_num = 0
+
+
 @admin.register(models.User)
 class UserAdmin(auth_admin.UserAdmin):
     """Admin class for the User model"""
+
+    inlines = [TokenAdminInline]
 
     fieldsets = (
         (
@@ -70,19 +83,6 @@ class UserAdmin(auth_admin.UserAdmin):
             },
         ),
         (_("Important dates"), {"fields": ("created_at", "updated_at")}),
-        (
-            _("OIDC tokens"),
-            {
-                "fields": (
-                    "oidc_access_token",
-                    "oidc_refresh_token",
-                    "oidc_token_expires_at",
-                    "drive_exchanged_token",
-                    "drive_exchanged_token_expires_at",
-                ),
-                "classes": ("collapse",),
-            },
-        ),
     )
     add_fieldsets = (
         (
@@ -136,11 +136,6 @@ class UserAdmin(auth_admin.UserAdmin):
             "sub",
             "created_at",
             "updated_at",
-            "oidc_access_token",
-            "oidc_refresh_token",
-            "oidc_token_expires_at",
-            "drive_exchanged_token",
-            "drive_exchanged_token_expires_at",
         )
         return fields
 
