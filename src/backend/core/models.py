@@ -451,6 +451,14 @@ class Workspace(BaseModel):
         return self.Status.SUCCESS
 
 
+class TokenQuerySet(models.QuerySet):
+    """Queries on stored credentials."""
+
+    def latest_for(self, user, backend: str):
+        """The credential of user's last login on backend, or None."""
+        return self.filter(user=user, backend=backend).order_by("-created_at").first()
+
+
 class Token(BaseModel):
     """A user credential on one platform.
 
@@ -458,9 +466,11 @@ class Token(BaseModel):
     uses it, not to the credential: one Resana connection serves both sides
     from a single row, so refreshing it never invalidates a copy.
 
-    Several rows may share the same user and backend: a login may rewrite
-    one row, and another credential may be stored beside it. Platform-specific
-    values belong in extra_info. This model does not name them.
+    Each login stores a new row, and refreshing it rewrites that row: the rows
+    of a user and a backend are the history of their logins, the latest one
+    being the credential in use. A run keeps using the row it started with.
+    Platform-specific values belong in extra_info. This model does not name
+    them.
 
     Secrets are stored encrypted: access_token, refresh_token and the secret
     values of extra_info hold core.encryption.encrypt_token ciphertext, never
@@ -507,6 +517,8 @@ class Token(BaseModel):
             "core.encryption.encrypt_token."
         ),
     )
+
+    objects = TokenQuerySet.as_manager()
 
     class Meta:
         indexes = [

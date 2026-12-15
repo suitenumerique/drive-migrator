@@ -199,10 +199,22 @@ def test_copy_keeps_polling_a_submitted_resana_job(metadata, expected):
 
 
 def test_several_tokens_can_share_a_user_and_a_backend():
-    """Rewrite and create both stay possible: no unique constraint."""
+    """Each login is kept as history: no unique constraint."""
     user = factories.UserFactory()
     factories.TokenFactory.create_batch(2, user=user, backend=Token.Backend.RESANA)
     assert Token.objects.filter(user=user, backend=Token.Backend.RESANA).count() == 2
+
+
+def test_latest_for_is_the_last_login_of_the_user_on_the_backend():
+    """Older logins, other platforms and other users are left out."""
+    user = factories.UserFactory()
+    factories.TokenFactory(user=user, backend=Token.Backend.RESANA)
+    latest = factories.TokenFactory(user=user, backend=Token.Backend.RESANA)
+    factories.TokenFactory(user=user, backend=Token.Backend.DRIVE)
+    factories.TokenFactory(backend=Token.Backend.RESANA)
+
+    assert Token.objects.latest_for(user, Token.Backend.RESANA) == latest
+    assert Token.objects.latest_for(factories.UserFactory(), "resana") is None
 
 
 def test_a_token_belongs_to_a_known_platform():
