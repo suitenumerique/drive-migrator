@@ -70,28 +70,28 @@ def test_reset_resana_connection_clears_resana_tokens_only():
     assert latest_token(user, "resana").extra_info.get("resana_session_id", "") == ""
     assert latest_token(user, "resana").extra_info.get("resana_csrf_token", "") == ""
     assert latest_token(user, "resana").expires_at is None
-    assert user.oidc_access_token == "drive-access"
-    assert user.oidc_refresh_token == "drive-refresh"
-    assert user.oidc_token_expires_at is not None
+    assert latest_token(user, "drive").access_token == "drive-access"
+    assert latest_token(user, "drive").refresh_token == "drive-refresh"
+    assert latest_token(user, "drive").expires_at is not None
     assert latest_token(user, "resana").updated_at > previous_updated_at
 
 
 def test_reset_drive_connection_clears_drive_tokens_only():
     """reset_drive_connection clears Drive tokens and leaves Resana tokens untouched."""
     user = _connected_user()
-    previous_updated_at = user.updated_at
+    previous_updated_at = latest_token(user, "drive").updated_at
     user_admin = UserAdmin(User, admin.site)
 
     user_admin.reset_drive_connection(_admin_request(), User.objects.filter(pk=user.pk))
 
     user.refresh_from_db()
-    assert user.oidc_access_token == ""
-    assert user.oidc_refresh_token == ""
-    assert user.oidc_token_expires_at is None
+    assert latest_token(user, "drive").access_token == ""
+    assert latest_token(user, "drive").refresh_token == ""
+    assert latest_token(user, "drive").expires_at is None
     assert latest_token(user, "resana").access_token == "resana-access"
     assert latest_token(user, "resana").refresh_token == "resana-refresh"
     assert latest_token(user, "resana").expires_at is not None
-    assert user.updated_at > previous_updated_at
+    assert latest_token(user, "drive").updated_at > previous_updated_at
 
 
 def test_reset_resana_connection_clears_every_login_of_the_user():

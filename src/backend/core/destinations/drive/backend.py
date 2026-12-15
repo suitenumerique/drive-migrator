@@ -112,14 +112,14 @@ class DriveDestinationBackend(AbstractDestinationBackend):
         # Logging in to Drive once creates the account.
         return settings.DRIVE_FRONTEND_URL
 
-    def _make_backend(self, user):
+    def _make_backend(self, run):
         if uses_user_identity():
-            return make_user_drive_backend(user)
+            return make_user_drive_backend(run.user, run.drive_credential())
         return DriveServiceAccountBackend()
 
     def export(self, run, local_folder_path: str) -> None:
         workspace, user = run.workspace, run.user
-        backend = self._make_backend(user)
+        backend = self._make_backend(run)
         self._upload_log = _UploadLog(workspace_id=workspace.id, backend=backend)
 
         root = backend.create_folder(workspace.title)

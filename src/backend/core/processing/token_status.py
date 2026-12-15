@@ -17,6 +17,7 @@ def log_token_status(  # noqa: PLR0913  # pylint: disable=too-many-arguments
     Those of run when given, else those of the user's last logins.
     Never raises: a log must not fail the migration it documents."""
     source_token = run.resana_credential() if run else None
+    destination_token = run.drive_credential() if run else None
     services = []
     if resana:
         services.append(
@@ -31,7 +32,9 @@ def log_token_status(  # noqa: PLR0913  # pylint: disable=too-many-arguments
             if get_drive_auth_mode() == DriveAuthMode.USER_EXCHANGED_TOKEN
             else "Drive (ProConnect)"
         )
-        services.append((service, lambda: describe_drive_tokens(user)))
+        services.append(
+            (service, lambda: describe_drive_tokens(user, destination_token))
+        )
     for service, describe in services:
         try:
             logger.info("%s: %s", context, describe())

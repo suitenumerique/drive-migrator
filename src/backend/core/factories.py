@@ -22,16 +22,13 @@ class UserFactory(factory.django.DjangoModelFactory):
     email = factory.Faker("email")
     language = factory.fuzzy.FuzzyChoice([lang[0] for lang in settings.LANGUAGES])
     password = make_password("password")
-    oidc_access_token = ""
-    oidc_refresh_token = ""
-    oidc_token_expires_at = None
     drive_exchanged_token = ""
     drive_exchanged_token_expires_at = None
 
     @classmethod
     def _create(cls, model_class, *args, **kwargs):
-        """Store the tokens given as the former User columns (resana_*) as the
-        Token of the user's login on that platform."""
+        """Store the tokens given as the former User columns (resana_*, oidc_*)
+        as the Token of the user's login on that platform."""
         tokens = {
             backend: {
                 field: kwargs.pop(argument)
@@ -60,6 +57,11 @@ _TOKEN_ARGUMENTS = {
         "resana_token_expires_at": "expires_at",
         "resana_session_id": "resana_session_id",
         "resana_csrf_token": "resana_csrf_token",
+    },
+    models.Token.Backend.DRIVE: {
+        "oidc_access_token": "access_token",
+        "oidc_refresh_token": "refresh_token",
+        "oidc_token_expires_at": "expires_at",
     },
 }
 _EXTRA_INFO_KEYS = {"resana_session_id", "resana_csrf_token"}

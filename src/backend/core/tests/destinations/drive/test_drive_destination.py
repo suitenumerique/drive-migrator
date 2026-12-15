@@ -1,18 +1,23 @@
 """Tests for DriveDestinationBackend."""
 
+from datetime import timedelta
 from unittest.mock import ANY, MagicMock, call, patch
+
+from django.utils import timezone
 
 import pytest
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import HTTPError, Timeout
 
+from core import factories
 from core.backends.destination import (
     AbstractDestinationBackend,
     AccountPolicy,
     RejectedFile,
 )
 from core.destinations.drive.backend import DriveDestinationBackend
-from core.destinations.drive.drive_backend import FileRejection
+from core.destinations.drive.drive_backend import DriveTokenExpired, FileRejection
+from core.encryption import encrypt_token
 from core.models import MigrationRun, Workspace
 
 
@@ -291,14 +296,16 @@ def fixture_user_auth_mode(request, settings):
 @pytest.mark.usefixtures("user_auth_mode")
 @patch("core.destinations.drive.backend.make_user_drive_backend")
 def test_user_token_mode_uses_user_token_backend(mock_cls, tmp_path):
-    """In user token modes, export() builds the user backend with the user."""
+    """In user token modes, export() builds the user backend with the user and
+    the credential of the run."""
     mock_backend = mock_cls.return_value
     mock_backend.create_folder.return_value = {"id": "root-uuid"}
     user = MagicMock()
+    run = _make_run(user=user)
 
-    DriveDestinationBackend().export(_make_run(user=user), str(tmp_path))
+    DriveDestinationBackend().export(run, str(tmp_path))
 
-    mock_cls.assert_called_once_with(user)
+    mock_cls.assert_called_once_with(user, run.drive_credential.return_value)
 
 
 @pytest.mark.usefixtures("user_auth_mode")
@@ -984,3 +991,21 @@ def test_user_account_exists_asks_drive_with_the_user_token(mock_cls, me, expect
 
     assert DriveDestinationBackend().user_account_exists(user) is expected
     mock_cls.assert_called_once_with(user)
+
+
+@pytest.mark.django_db
+def test_a_run_without_its_own_credential_does_not_use_the_user_login(settings):
+    """A run with no Drive credential fails as expired, even when the user has
+    logged in since: it never borrows another login."""
+    settings.DRIVE_AUTH_MODE = "user_token"
+    user = factories.UserFactory(
+        oidc_access_token=encrypt_token("other-login"),
+        oidc_refresh_token=encrypt_token("other-refresh"),
+        oidc_token_expires_at=timezone.now() + timedelta(hours=1),
+    )
+    run = factories.MigrationRunFactory(user=user, destination_token=None)
+
+    backend = DriveDestinationBackend()._make_backend(run)  # pylint: disable=protected-access
+
+    with pytest.raises(DriveTokenExpired):
+        backend.get_token()

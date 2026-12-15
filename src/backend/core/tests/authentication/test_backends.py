@@ -11,7 +11,7 @@ from cryptography.fernet import Fernet
 from core import models
 from core.authentication.backends import OIDCAuthenticationBackend
 from core.encryption import decrypt_token
-from core.factories import UserFactory
+from core.factories import UserFactory, latest_token
 
 pytestmark = pytest.mark.django_db
 
@@ -28,7 +28,7 @@ def test_authentication_getter_existing_user_no_email(
 ):
     """
     If an existing user matches the user's info sub, the user should be returned.
-    get_or_create_user() now also persists OIDC tokens (1 SELECT + 1 UPDATE).
+    get_or_create_user() also stores the login's OIDC tokens as a new Token.
     """
 
     klass = OIDCAuthenticationBackend()
@@ -39,9 +39,10 @@ def test_authentication_getter_existing_user_no_email(
 
     monkeypatch.setattr(OIDCAuthenticationBackend, "get_userinfo", get_userinfo_mocked)
 
-    # 1 SELECT to find user + 1 SELECT for unique validation (full_clean) + 1 UPDATE for tokens
+    # 1 SELECT to find user, then the new Token: 2 SELECT for its validation
+    # (full_clean: its user, its unique id) + 1 INSERT
     with (
-        django_assert_num_queries(3),
+        django_assert_num_queries(4),
         patch("core.authentication.backends.posthog_capture") as capture,
     ):
         user = klass.get_or_create_user(
@@ -143,7 +144,9 @@ def test_get_or_create_user_persists_access_token_to_existing_user(monkeypatch):
     )
 
     db_user.refresh_from_db()
-    assert decrypt_token(db_user.oidc_access_token) == "new-access-tok"
+    assert (
+        decrypt_token(latest_token(db_user, "drive").access_token) == "new-access-tok"
+    )
 
 
 def test_get_or_create_user_persists_access_token_to_new_user(monkeypatch):
@@ -161,7 +164,9 @@ def test_get_or_create_user_persists_access_token_to_new_user(monkeypatch):
         access_token="access-for-new-user", id_token=None, payload=None
     )
 
-    assert decrypt_token(user.oidc_access_token) == "access-for-new-user"
+    assert (
+        decrypt_token(latest_token(user, "drive").access_token) == "access-for-new-user"
+    )
 
 
 def test_get_or_create_user_persists_refresh_token(monkeypatch):
@@ -179,7 +184,9 @@ def test_get_or_create_user_persists_refresh_token(monkeypatch):
     backend.get_or_create_user(access_token="tok", id_token=None, payload=None)
 
     db_user.refresh_from_db()
-    assert decrypt_token(db_user.oidc_refresh_token) == "my-refresh-tok"
+    assert (
+        decrypt_token(latest_token(db_user, "drive").refresh_token) == "my-refresh-tok"
+    )
 
 
 def test_get_or_create_user_persists_token_expiry(monkeypatch):
@@ -199,9 +206,11 @@ def test_get_or_create_user_persists_token_expiry(monkeypatch):
     after = timezone.now()
 
     db_user.refresh_from_db()
-    assert db_user.oidc_token_expires_at is not None
+    assert latest_token(db_user, "drive").expires_at is not None
     assert (
-        before < db_user.oidc_token_expires_at < after + timezone.timedelta(seconds=60)
+        before
+        < latest_token(db_user, "drive").expires_at
+        < after + timezone.timedelta(seconds=60)
     )
 
 
@@ -220,7 +229,7 @@ def test_get_or_create_user_leaves_expiry_null_when_no_expires_in(monkeypatch):
     backend.get_or_create_user(access_token="tok", id_token=None, payload=None)
 
     db_user.refresh_from_db()
-    assert db_user.oidc_token_expires_at is None
+    assert latest_token(db_user, "drive").expires_at is None
 
 
 def test_get_token_stores_token_info_on_instance(monkeypatch):
@@ -265,7 +274,7 @@ def test_stored_access_token_is_encrypted_not_plaintext(monkeypatch):
     )
 
     db_user.refresh_from_db()
-    assert db_user.oidc_access_token != "plaintext-access"
+    assert latest_token(db_user, "drive").access_token != "plaintext-access"
 
 
 def test_stored_refresh_token_is_encrypted_not_plaintext(monkeypatch):
@@ -283,7 +292,7 @@ def test_stored_refresh_token_is_encrypted_not_plaintext(monkeypatch):
     backend.get_or_create_user(access_token="tok", id_token=None, payload=None)
 
     db_user.refresh_from_db()
-    assert db_user.oidc_refresh_token != "plaintext-refresh"
+    assert latest_token(db_user, "drive").refresh_token != "plaintext-refresh"
 
 
 def test_stored_tokens_decrypt_to_original_values(monkeypatch):
@@ -301,8 +310,8 @@ def test_stored_tokens_decrypt_to_original_values(monkeypatch):
     backend.get_or_create_user(access_token="my-access", id_token=None, payload=None)
 
     db_user.refresh_from_db()
-    assert decrypt_token(db_user.oidc_access_token) == "my-access"
-    assert decrypt_token(db_user.oidc_refresh_token) == "my-refresh"
+    assert decrypt_token(latest_token(db_user, "drive").access_token) == "my-access"
+    assert decrypt_token(latest_token(db_user, "drive").refresh_token) == "my-refresh"
 
 
 def test_empty_refresh_token_stored_as_empty_without_encryption(monkeypatch):
@@ -320,7 +329,7 @@ def test_empty_refresh_token_stored_as_empty_without_encryption(monkeypatch):
     backend.get_or_create_user(access_token="tok", id_token=None, payload=None)
 
     db_user.refresh_from_db()
-    assert db_user.oidc_refresh_token == ""
+    assert latest_token(db_user, "drive").refresh_token == ""
 
 
 # ---------------------------------------------------------------------------
@@ -383,3 +392,23 @@ def test_get_or_create_user_returns_inactive_user_unchanged(monkeypatch):
 
     assert user == db_user
     assert user.is_active is False
+
+
+def test_each_login_stores_a_new_drive_token_beside_the_older_ones(monkeypatch):
+    """The older logins are kept as history: the last one is in use."""
+    backend = OIDCAuthenticationBackend()
+    db_user = UserFactory()
+    backend._token_info = {"refresh_token": "", "expires_in": None}
+    monkeypatch.setattr(
+        OIDCAuthenticationBackend,
+        "get_userinfo",
+        lambda self, *a: {"sub": db_user.sub},
+    )
+
+    for access_token in ("first-tok", "second-tok"):
+        backend.get_or_create_user(
+            access_token=access_token, id_token=None, payload=None
+        )
+
+    assert db_user.tokens.filter(backend="drive").count() == 2
+    assert decrypt_token(latest_token(db_user, "drive").access_token) == "second-tok"

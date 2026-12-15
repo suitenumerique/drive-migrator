@@ -7,6 +7,7 @@ from django.test import override_settings
 import pytest
 
 from core import factories
+from core.encryption import encrypt_token
 from core.processing.token_status import log_token_status
 
 pytestmark = pytest.mark.django_db
@@ -96,3 +97,26 @@ def test_log_token_status_never_raises():
         "TypeError",
     )
     assert "Drive (ProConnect) tokens" in logger.info.call_args.args[2]
+
+
+@override_settings(DRIVE_AUTH_MODE="user_token")
+def test_log_token_status_describes_the_credentials_of_the_run():
+    """A run without its own credentials logs them missing, as it will find
+    them, even when the user has logged in since."""
+    user = factories.UserFactory(
+        resana_access_token=encrypt_token("other-login"),
+        oidc_access_token=encrypt_token("other-login"),
+    )
+    run = factories.MigrationRunFactory(
+        user=user, source_token=None, destination_token=None
+    )
+    logger = MagicMock()
+
+    log_token_status(logger, "Before migrating", user, resana=True, drive=True, run=run)
+
+    assert [c.args[2] for c in logger.info.call_args_list] == [
+        f"Resana tokens for user {user.id}: "
+        "access token missing; offline token missing",
+        f"Drive (ProConnect) tokens for user {user.id}: "
+        "access token missing; refresh token missing",
+    ]

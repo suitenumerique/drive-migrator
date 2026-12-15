@@ -15,6 +15,7 @@ from core.destinations.drive.drive_backend import (
     DriveUserTokenBackend,
 )
 from core.encryption import encrypt_token
+from core.factories import UserFactory
 from core.tests.destinations.drive.drive_http_mock import patch_drive_http
 
 
@@ -117,12 +118,14 @@ def test_list_children_follows_pagination(settings):
     assert second_call.kwargs.get("params") is None
 
 
+@pytest.mark.django_db
 def test_user_token_list_children_uses_api_v1(settings):
     """list_children() uses /external_api/v1.0/ in user_token mode."""
     settings.DRIVE_API_BASE_URL = "https://drive.example.com"
-    user = MagicMock()
-    user.oidc_access_token = encrypt_token("user-tok")
-    user.oidc_token_expires_at = timezone.now() + timedelta(hours=1)
+    user = UserFactory(
+        oidc_access_token=encrypt_token("user-tok"),
+        oidc_token_expires_at=timezone.now() + timedelta(hours=1),
+    )
 
     with patch_drive_http() as mock_requests:
         mock_requests.get.return_value = _json_response({"results": [], "next": None})

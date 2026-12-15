@@ -13,7 +13,7 @@ from mozilla_django_oidc.auth import (
 
 from core.analytics import posthog_capture
 from core.encryption import encrypt_token
-from core.models import FeatureFlag, User
+from core.models import FeatureFlag, Token, User
 from core.utils import is_feature
 
 
@@ -106,7 +106,8 @@ class OIDCAuthenticationBackend(MozillaOIDCAuthenticationBackend):
         return user
 
     def _persist_oidc_tokens(self, user, access_token: str) -> None:
-        """Save access_token, refresh_token and expiry to the user model.
+        """Store the tokens of this login as a new Drive credential of user,
+        beside the older ones.
 
         Called after each successful login so Celery tasks can use the token
         for Drive migrations without needing a live HTTP session.
@@ -115,18 +116,14 @@ class OIDCAuthenticationBackend(MozillaOIDCAuthenticationBackend):
         refresh_token = token_info.get("refresh_token") or ""
         expires_in = token_info.get("expires_in")
 
-        user.oidc_access_token = encrypt_token(access_token)
-        user.oidc_refresh_token = encrypt_token(refresh_token)
-        user.oidc_token_expires_at = (
-            timezone.now() + timedelta(seconds=expires_in) if expires_in else None
-        )
-        user.save(
-            update_fields=[
-                "oidc_access_token",
-                "oidc_refresh_token",
-                "oidc_token_expires_at",
-                "updated_at",
-            ]
+        Token.objects.create(
+            user=user,
+            backend=Token.Backend.DRIVE,
+            access_token=encrypt_token(access_token),
+            refresh_token=encrypt_token(refresh_token),
+            expires_at=(
+                timezone.now() + timedelta(seconds=expires_in) if expires_in else None
+            ),
         )
 
     def create_user(self, claims):

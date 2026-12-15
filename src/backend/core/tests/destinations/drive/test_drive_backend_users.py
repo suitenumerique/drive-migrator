@@ -16,6 +16,7 @@ from core.destinations.drive.drive_backend import (
     DriveUserTokenBackend,
 )
 from core.encryption import encrypt_token
+from core.factories import UserFactory
 from core.tests.destinations.drive.drive_http_mock import patch_drive_http
 
 
@@ -216,10 +217,11 @@ def test_get_me_refreshes_a_token_refused_before_its_expiry(settings):
     mock_refresh.assert_called_once()
 
 
+@pytest.mark.django_db
 def test_get_me_does_not_refresh_without_a_refresh_token(settings):
     """Without a refresh token, a 401 can only be read as a missing account."""
     settings.DRIVE_API_BASE_URL = "https://drive.example.com"
-    user = MagicMock(
+    user = UserFactory(
         oidc_access_token=encrypt_token("tok"),
         oidc_refresh_token="",
         oidc_token_expires_at=timezone.now() + timedelta(hours=1),
@@ -235,7 +237,7 @@ def test_get_me_does_not_refresh_without_a_refresh_token(settings):
 
 def _token_user(expires_at):
     """A user whose stored access token expires at expires_at."""
-    return MagicMock(
+    return UserFactory(
         email="alice@example.com",
         oidc_access_token=encrypt_token("tok"),
         oidc_refresh_token=encrypt_token("refresh-tok"),
@@ -252,6 +254,7 @@ def _token_response(status_code, payload):
     return response
 
 
+@pytest.mark.django_db
 def test_get_me_asks_to_log_in_again_when_the_forced_refresh_is_refused(settings):
     """A token Drive refuses and that cannot be refreshed may have been revoked:
     logging in again gives a fresh one, so it is not taken as a missing account."""
@@ -270,6 +273,7 @@ def test_get_me_asks_to_log_in_again_when_the_forced_refresh_is_refused(settings
     mock_requests.post.assert_called_once()
 
 
+@pytest.mark.django_db
 def test_get_me_does_not_refresh_a_token_it_just_refreshed(settings):
     """A 401 to a token refreshed for this very call means a missing account."""
     settings.DRIVE_API_BASE_URL = "https://drive.example.com"

@@ -19,9 +19,12 @@ from core.destinations.drive.drive_backend import (
     describe_drive_tokens,
 )
 from core.encryption import encrypt_token
+from core.factories import UserFactory
 from core.tests.destinations.drive.drive_http_mock import patch_drive_http
 
 TEST_KEY = Fernet.generate_key().decode()
+
+pytestmark = pytest.mark.django_db
 
 
 @pytest.fixture(autouse=True)
@@ -41,13 +44,12 @@ def proconnect_settings(settings):
 def _make_user(
     access_token="initial-tok", refresh_token="refresh-tok", expires_at=None
 ):
-    """Build a mock user with tokens already encrypted, as stored in the real DB."""
-    user = MagicMock()
-    user.id = "user-1"
-    user.oidc_access_token = encrypt_token(access_token) if access_token else ""
-    user.oidc_refresh_token = encrypt_token(refresh_token) if refresh_token else ""
-    user.oidc_token_expires_at = expires_at
-    return user
+    """A user whose Drive login stored these tokens, encrypted as in the real DB."""
+    return UserFactory(
+        oidc_access_token=encrypt_token(access_token) if access_token else "",
+        oidc_refresh_token=encrypt_token(refresh_token) if refresh_token else "",
+        oidc_token_expires_at=expires_at,
+    )
 
 
 def _rendered(log_method):
@@ -72,7 +74,7 @@ def test_describe_drive_tokens_with_both_tokens():
     description = describe_drive_tokens(user)
 
     assert description == (
-        "Drive (ProConnect) tokens for user user-1: "
+        f"Drive (ProConnect) tokens for user {user.id}: "
         "access token present, expires at 2026-10-19T16:22:00+00:00 (in 2783s); "
         "refresh token present"
     )
@@ -84,7 +86,7 @@ def test_describe_drive_tokens_without_tokens():
     user = _make_user(access_token="", refresh_token="")
 
     assert describe_drive_tokens(user) == (
-        "Drive (ProConnect) tokens for user user-1: "
+        f"Drive (ProConnect) tokens for user {user.id}: "
         "access token missing; refresh token missing"
     )
 
@@ -120,9 +122,9 @@ def test_user_token_refresh_logs_the_expired_token_and_the_new_lifetime(
         DriveUserTokenBackend(user).get_token()
 
     assert _rendered(mock_logger.info) == [
-        "Drive (ProConnect) token refresh for user user-1: access token expired "
+        f"Drive (ProConnect) token refresh for user {user.id}: access token expired "
         "since 2026-10-19T15:35:00+00:00 (37s ago), refreshing with the refresh token",
-        "Drive (ProConnect) token refresh succeeded for user user-1: new access "
+        f"Drive (ProConnect) token refresh succeeded for user {user.id}: new access "
         "token expires at 2026-10-19T16:35:37+00:00 (in 3600s), "
         f"refresh token {rotation}",
     ]
@@ -150,7 +152,7 @@ def test_user_token_refresh_logs_the_proconnect_error():
             DriveUserTokenBackend(user).get_token()
 
     assert _rendered(mock_logger.warning) == [
-        "Drive (ProConnect) token refresh failed for user user-1: ProConnect "
+        f"Drive (ProConnect) token refresh failed for user {user.id}: ProConnect "
         "returned 400 invalid_grant (grant request is invalid)"
     ]
 
@@ -166,7 +168,7 @@ def test_user_token_refresh_logs_a_missing_refresh_token():
             DriveUserTokenBackend(user).get_token()
 
     assert _rendered(mock_logger.warning) == [
-        "Drive (ProConnect) token refresh failed for user user-1: "
+        f"Drive (ProConnect) token refresh failed for user {user.id}: "
         "no refresh token stored"
     ]
 
@@ -227,7 +229,7 @@ def test_user_token_refresh_logs_a_failure_once_retries_are_exhausted(settings):
 
     assert http.post.call_count == 2
     assert _rendered(mock_logger.warning) == [
-        "Drive (ProConnect) token refresh failed for user user-1: "
+        f"Drive (ProConnect) token refresh failed for user {user.id}: "
         "ProConnect returned 503 without OAuth error"
     ]
 
@@ -257,7 +259,7 @@ def test_user_token_refresh_logs_a_missing_access_token():
         DriveUserTokenBackend(user).get_token()
 
     assert _rendered(mock_logger.info)[0] == (
-        "Drive (ProConnect) token refresh for user user-1: access token missing, "
+        f"Drive (ProConnect) token refresh for user {user.id}: access token missing, "
         "refreshing with the refresh token"
     )
 
@@ -275,7 +277,7 @@ def test_user_token_refresh_logs_a_new_access_token_without_expiry():
         DriveUserTokenBackend(user).get_token()
 
     assert _rendered(mock_logger.info)[-1] == (
-        "Drive (ProConnect) token refresh succeeded for user user-1: new access "
+        f"Drive (ProConnect) token refresh succeeded for user {user.id}: new access "
         "token expiry unknown (will be refreshed), refresh token unchanged"
     )
 
@@ -300,7 +302,7 @@ def test_user_token_refresh_logs_a_response_without_access_token(
             DriveUserTokenBackend(user).get_token()
 
     assert _rendered(mock_logger.warning) == [
-        "Drive (ProConnect) token refresh failed for user user-1: ProConnect "
+        f"Drive (ProConnect) token refresh failed for user {user.id}: ProConnect "
         f"returned no access token ({expected_error.__name__})"
     ]
 
@@ -319,6 +321,6 @@ def test_user_token_refresh_logs_another_request_error():
             DriveUserTokenBackend(user).get_token()
 
     assert _rendered(mock_logger.warning) == [
-        "Drive (ProConnect) token refresh failed for user user-1: ProConnect "
+        f"Drive (ProConnect) token refresh failed for user {user.id}: ProConnect "
         "request failed (TooManyRedirects)"
     ]

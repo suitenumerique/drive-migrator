@@ -17,9 +17,9 @@ from core.destinations.drive.drive_backend import (
     DriveServiceAccountBackend,
     DriveTokenExpired,
     DriveUserTokenBackend,
-    user_has_usable_drive_token,
 )
 from core.encryption import decrypt_token, encrypt_token
+from core.factories import UserFactory, latest_token
 from core.tests.destinations.drive.drive_http_mock import patch_drive_http
 
 TEST_KEY = Fernet.generate_key().decode()
@@ -27,6 +27,8 @@ TEST_KEY = Fernet.generate_key().decode()
 # Item id generated client-side by create_folder/create_subfolder/create_file_item,
 # so the tests below can assert on it and simulate Drive's /items/{id}/ lookup.
 FAKE_ITEM_ID = "11111111-1111-1111-1111-111111111111"
+
+pytestmark = pytest.mark.django_db
 
 
 @pytest.fixture(autouse=True)
@@ -502,13 +504,13 @@ def _make_user(
     expires_at=None,
     email="user@example.com",
 ):
-    """Build a mock user with tokens already encrypted, as stored in the real DB."""
-    user = MagicMock()
-    user.email = email
-    user.oidc_access_token = encrypt_token(access_token) if access_token else ""
-    user.oidc_refresh_token = encrypt_token(refresh_token) if refresh_token else ""
-    user.oidc_token_expires_at = expires_at
-    return user
+    """A user whose Drive login stored these tokens, encrypted as in the real DB."""
+    return UserFactory(
+        email=email,
+        oidc_access_token=encrypt_token(access_token) if access_token else "",
+        oidc_refresh_token=encrypt_token(refresh_token) if refresh_token else "",
+        oidc_token_expires_at=expires_at,
+    )
 
 
 def test_user_token_uses_stored_access_token_when_valid():
@@ -603,17 +605,9 @@ def test_user_token_refresh_persists_new_tokens_to_user(settings):
         mock_requests.post.return_value.raise_for_status = MagicMock()
         DriveUserTokenBackend(user).get_token()
 
-    assert decrypt_token(user.oidc_access_token) == "new-access"
-    assert decrypt_token(user.oidc_refresh_token) == "new-refresh"
-    assert user.oidc_token_expires_at is not None
-    user.save.assert_called_once_with(
-        update_fields=[
-            "oidc_access_token",
-            "oidc_refresh_token",
-            "oidc_token_expires_at",
-            "updated_at",
-        ]
-    )
+    assert decrypt_token(latest_token(user, "drive").access_token) == "new-access"
+    assert decrypt_token(latest_token(user, "drive").refresh_token) == "new-refresh"
+    assert latest_token(user, "drive").expires_at is not None
 
 
 def test_user_token_refresh_keeps_old_refresh_token_when_none_returned(settings):
@@ -637,7 +631,9 @@ def test_user_token_refresh_keeps_old_refresh_token_when_none_returned(settings)
         mock_requests.post.return_value.raise_for_status = MagicMock()
         DriveUserTokenBackend(user).get_token()
 
-    assert decrypt_token(user.oidc_refresh_token) == "keep-this-refresh"
+    assert (
+        decrypt_token(latest_token(user, "drive").refresh_token) == "keep-this-refresh"
+    )
 
 
 def test_user_token_raises_when_no_refresh_token():
@@ -875,8 +871,11 @@ def test_user_token_refresh_stores_access_token_encrypted(settings):
         mock_requests.post.return_value.raise_for_status = MagicMock()
         DriveUserTokenBackend(user).get_token()
 
-    assert user.oidc_access_token != "new-plaintext-access"
-    assert decrypt_token(user.oidc_access_token) == "new-plaintext-access"
+    assert latest_token(user, "drive").access_token != "new-plaintext-access"
+    assert (
+        decrypt_token(latest_token(user, "drive").access_token)
+        == "new-plaintext-access"
+    )
 
 
 def test_user_token_refresh_stores_refresh_token_encrypted(settings):
@@ -900,57 +899,8 @@ def test_user_token_refresh_stores_refresh_token_encrypted(settings):
         mock_requests.post.return_value.raise_for_status = MagicMock()
         DriveUserTokenBackend(user).get_token()
 
-    assert user.oidc_refresh_token != "new-plaintext-refresh"
-    assert decrypt_token(user.oidc_refresh_token) == "new-plaintext-refresh"
-
-
-# ---------------------------------------------------------------------------
-# user_has_usable_drive_token()
-# ---------------------------------------------------------------------------
-
-
-def test_has_usable_token_returns_false_when_no_tokens():
-    """Returns False when both access and refresh tokens are empty."""
-
-    user = _make_user(access_token="", refresh_token="", expires_at=None)
-    assert user_has_usable_drive_token(user) is False
-
-
-def test_has_usable_token_returns_true_when_valid_access_token():
-    """Returns True when the access token is present and not yet expired."""
-
-    user = _make_user(
-        access_token="valid-tok",
-        refresh_token="",
-        expires_at=timezone.now() + timedelta(hours=1),
+    assert latest_token(user, "drive").refresh_token != "new-plaintext-refresh"
+    assert (
+        decrypt_token(latest_token(user, "drive").refresh_token)
+        == "new-plaintext-refresh"
     )
-    assert user_has_usable_drive_token(user) is True
-
-
-def test_has_usable_token_returns_false_when_access_expired_and_no_refresh():
-    """Returns False when the access token is expired and no refresh token is stored."""
-
-    user = _make_user(
-        access_token="expired-tok",
-        refresh_token="",
-        expires_at=timezone.now() - timedelta(seconds=1),
-    )
-    assert user_has_usable_drive_token(user) is False
-
-
-def test_has_usable_token_returns_true_when_access_expired_but_refresh_present():
-    """Returns True when the access token is expired but a refresh token exists."""
-
-    user = _make_user(
-        access_token="expired-tok",
-        refresh_token="valid-refresh",
-        expires_at=timezone.now() - timedelta(seconds=1),
-    )
-    assert user_has_usable_drive_token(user) is True
-
-
-def test_has_usable_token_returns_true_when_no_expiry_date():
-    """Returns True when access token is present but expires_at is None (trust it)."""
-
-    user = _make_user(access_token="tok", refresh_token="", expires_at=None)
-    assert user_has_usable_drive_token(user) is True

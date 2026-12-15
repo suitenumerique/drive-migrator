@@ -22,6 +22,7 @@ from tenacity import (
 from core.backends.destination import DestinationTokenExpired
 from core.encryption import decrypt_token, encrypt_token
 from core.menshen import TokenExchangeMixin, is_invalid_grant
+from core.models import Token
 from core.retry_utils import log_final_failure_and_reraise
 from core.retrying_session import (
     RetryingSession,
@@ -191,18 +192,15 @@ class DriveTokenExpired(DestinationTokenExpired, RuntimeError):
 
 
 def clear_drive_tokens(user) -> None:
-    """Remove the stored Drive tokens, ProConnect and exchanged ones, forcing the
-    user to log in again."""
-    user.oidc_access_token = ""
-    user.oidc_refresh_token = ""
-    user.oidc_token_expires_at = None
+    """Remove the secrets of every Drive login of user, kept as history, and
+    the token exchanged with Menshen, forcing the user to log in again."""
+    Token.objects.filter(user=user, backend=Token.Backend.DRIVE).update(
+        access_token="", refresh_token="", expires_at=None, updated_at=timezone.now()
+    )
     user.drive_exchanged_token = ""
     user.drive_exchanged_token_expires_at = None
     user.save(
         update_fields=[
-            "oidc_access_token",
-            "oidc_refresh_token",
-            "oidc_token_expires_at",
             "drive_exchanged_token",
             "drive_exchanged_token_expires_at",
             "updated_at",
@@ -210,32 +208,17 @@ def clear_drive_tokens(user) -> None:
     )
 
 
-def user_has_usable_drive_token(user) -> bool:
-    """Return True if user has a Drive token that can be used or refreshed."""
-    has_access = bool(user.oidc_access_token)
-    has_refresh = bool(user.oidc_refresh_token)
-
-    if not has_access:
-        return False
-
-    expires_at = user.oidc_token_expires_at
-    buffer = timedelta(seconds=10)
-    access_is_valid = expires_at is None or timezone.now() < expires_at - buffer
-
-    if access_is_valid:
-        return True
-
-    return has_refresh
-
-
-def describe_drive_tokens(user) -> str:
+def describe_drive_tokens(user, token: Token | None = None) -> str:
     """Describe the stored ProConnect tokens and their lifetime for logs, never
-    their value."""
+    their value: token, by default the one of the user's last login."""
+    token = token or Token.objects.latest_for(user, Token.Backend.DRIVE)
     access = "access token missing"
-    if user.oidc_access_token:
-        access = f"access token present, {describe_access_expiry(user.oidc_token_expires_at)}"
+    if token and token.access_token:
+        access = f"access token present, {describe_access_expiry(token.expires_at)}"
     refresh = (
-        "refresh token present" if user.oidc_refresh_token else "refresh token missing"
+        "refresh token present"
+        if token and token.refresh_token
+        else "refresh token missing"
     )
     if get_drive_auth_mode() == DriveAuthMode.USER_EXCHANGED_TOKEN:
         exchanged = "exchanged token missing"
@@ -624,19 +607,26 @@ class DriveServiceAccountBackend(DriveBackend):
 class DriveUserTokenBackend(DriveBackend):
     """Uses the authenticated user's ProConnect token. Targets /external_api/v1.0/.
 
-    The token is seeded from user.oidc_access_token and refreshed via
-    user.oidc_refresh_token when it expires. Updated tokens are persisted
-    back to the user model so subsequent Celery tasks can reuse them.
+    The token is token, a Drive credential of user: by default the one of the
+    user's last login, a run passes its own. Its refresh token renews it when
+    it expires, and the renewed token is saved back to that row so subsequent
+    Celery tasks can reuse it.
     """
 
-    def __init__(self, user):
+    def __init__(self, user, token: Token | None = None):
         super().__init__()
         self._user = user
-        self._access_token = decrypt_token(user.oidc_access_token) or None
-        self._token_expires_at = user.oidc_token_expires_at
+        # Without any, an unsaved empty Token stands for it: no token is stored.
+        self._token = (
+            token
+            or Token.objects.latest_for(user, Token.Backend.DRIVE)
+            or Token(user=user, backend=Token.Backend.DRIVE)
+        )
+        self._access_token = decrypt_token(self._token.access_token) or None
+        self._token_expires_at = self._token.expires_at
 
     def _can_refresh(self) -> bool:
-        return bool(self._user.oidc_refresh_token)
+        return bool(self._token.refresh_token)
 
     def _refresh(self):
         logger.info(
@@ -647,7 +637,7 @@ class DriveUserTokenBackend(DriveBackend):
             if self._access_token is None
             else f"access token {describe_access_expiry(self._token_expires_at)}",
         )
-        plaintext_refresh = decrypt_token(self._user.oidc_refresh_token)
+        plaintext_refresh = decrypt_token(self._token.refresh_token)
         if not plaintext_refresh:
             self._log_refresh_failure("no refresh token stored")
             raise DriveTokenExpired(
@@ -696,18 +686,13 @@ class DriveUserTokenBackend(DriveBackend):
         self._token_expires_at = (
             timezone.now() + timedelta(seconds=expires_in) if expires_in else None
         )
-        self._user.oidc_access_token = encrypt_token(self._access_token)
+        self._token.access_token = encrypt_token(self._access_token)
         new_refresh = data.get("refresh_token")
         if new_refresh:
-            self._user.oidc_refresh_token = encrypt_token(new_refresh)
-        self._user.oidc_token_expires_at = self._token_expires_at
-        self._user.save(
-            update_fields=[
-                "oidc_access_token",
-                "oidc_refresh_token",
-                "oidc_token_expires_at",
-                "updated_at",
-            ]
+            self._token.refresh_token = encrypt_token(new_refresh)
+        self._token.expires_at = self._token_expires_at
+        self._token.save(
+            update_fields=["access_token", "refresh_token", "expires_at", "updated_at"]
         )
         logger.info(
             "Drive (ProConnect) token refresh succeeded for user %s: "
@@ -758,8 +743,9 @@ class DriveUserExchangedTokenBackend(TokenExchangeMixin, DriveBackend):
         return bool(self._user.oidc_refresh_token)
 
 
-def make_user_drive_backend(user) -> DriveBackend:
-    """Return the backend acting as the user for the configured auth mode."""
+def make_user_drive_backend(user, token: Token | None = None) -> DriveBackend:
+    """Return the backend acting as the user for the configured auth mode: with
+    token, by default the one of the user's last login."""
     if get_drive_auth_mode() == DriveAuthMode.USER_EXCHANGED_TOKEN:
         return DriveUserExchangedTokenBackend(user)
-    return DriveUserTokenBackend(user)
+    return DriveUserTokenBackend(user, token)
