@@ -5,13 +5,14 @@ from django.utils.translation import gettext_lazy as _
 
 import structlog
 
-from core.models import MigrationRun
+from core.models import MigrationRun, Token
 
 logger = structlog.get_logger(__name__)
 
 
 def start_migration_run(workspace, destination, user=None, force=False):
-    """Create the PENDING run of a workspace towards destination.
+    """Create the PENDING run of a workspace towards destination, with the
+    credentials of the user's last logins on the source and the destination.
 
     A workspace already migrated is not migrated again unless force is
     set: its succeeded runs stay as history either way.
@@ -37,6 +38,18 @@ def start_migration_run(workspace, destination, user=None, force=False):
         user=user,
         destination=destination,
         status=MigrationRun.Status.PENDING,
+        # The credentials of the user's last logins: the run keeps using
+        # them, whatever login comes next.
+        source_token=(
+            Token.objects.latest_for(user, Token.Backend.RESANA)
+            if user is not None and workspace.source_type == Token.Backend.RESANA
+            else None
+        ),
+        destination_token=(
+            Token.objects.latest_for(user, Token.Backend.DRIVE)
+            if user is not None and destination == Token.Backend.DRIVE
+            else None
+        ),
     )
     logger.info(
         "migration_run_started",

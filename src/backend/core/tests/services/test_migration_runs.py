@@ -5,7 +5,7 @@ from django.core.exceptions import ValidationError
 import pytest
 
 from core import factories
-from core.models import MigrationRun
+from core.models import MigrationRun, Token
 from core.services.migration_runs import start_migration_run
 
 pytestmark = pytest.mark.django_db
@@ -47,3 +47,31 @@ def test_starting_while_a_run_is_in_progress_is_refused():
     running = factories.MigrationRunFactory(status=MigrationRun.Status.PROCESSING)
     with pytest.raises(ValidationError, match="already in progress"):
         start_migration_run(running.workspace, "drive", force=True)
+
+
+def test_starting_a_run_keeps_the_credentials_of_the_last_logins():
+    """The run uses the user's last Resana and Drive logins, whatever comes next."""
+    user = factories.UserFactory()
+    factories.TokenFactory(user=user, backend=Token.Backend.RESANA)
+    resana = factories.TokenFactory(user=user, backend=Token.Backend.RESANA)
+    drive = factories.TokenFactory(user=user, backend=Token.Backend.DRIVE)
+    factories.TokenFactory(backend=Token.Backend.RESANA)
+    workspace = factories.WorkspaceFactory(source_type="resana")
+
+    run = start_migration_run(workspace, "drive", user=user)
+
+    assert run.source_token == resana
+    assert run.destination_token == drive
+
+
+def test_starting_a_run_keeps_no_credential_it_does_not_use():
+    """Neither a source nor a destination other than Resana and Drive."""
+    user = factories.UserFactory()
+    factories.TokenFactory(user=user, backend=Token.Backend.RESANA)
+    factories.TokenFactory(user=user, backend=Token.Backend.DRIVE)
+    workspace = factories.WorkspaceFactory(source_type="filesystem")
+
+    run = start_migration_run(workspace, "archive", user=user)
+
+    assert run.source_token is None
+    assert run.destination_token is None

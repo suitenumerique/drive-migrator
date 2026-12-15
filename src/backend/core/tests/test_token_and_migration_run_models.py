@@ -321,6 +321,19 @@ def test_a_list_of_workspaces_reads_its_runs_in_one_query(
         } == shown
 
 
+def test_a_run_without_its_own_credentials_has_empty_unsaved_ones():
+    """Never the user's last logins: the run fails as with expired tokens."""
+    user = factories.UserFactory()
+    factories.TokenFactory(user=user, backend=Token.Backend.RESANA)
+    factories.TokenFactory(user=user, backend=Token.Backend.DRIVE)
+    run = factories.MigrationRunFactory(user=user)
+
+    for credential in (run.resana_credential(), run.drive_credential()):
+        assert credential._state.adding  # pylint: disable=protected-access
+        assert credential.user == user
+        assert credential.access_token == ""
+
+
 @pytest.mark.parametrize("status", list(MigrationRun.Status))
 def test_clearing_a_run_hides_it_from_the_workspace(status):
     """Whatever its outcome, a cleared run is kept but no longer displayed."""

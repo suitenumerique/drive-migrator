@@ -668,6 +668,19 @@ class MigrationRun(BaseModel):
     def __str__(self):
         return f"{self.status} migration run of {self.workspace_id}"
 
+    # Without its own credential, an unsaved empty Token stands for it: nothing
+    # is stored, so the run fails as with an expired token, and never falls
+    # back on another login of the user.
+    def resana_credential(self) -> Token:
+        """The Resana credential the run reads its source with."""
+        return self.source_token or Token(user=self.user, backend=Token.Backend.RESANA)
+
+    def drive_credential(self) -> Token:
+        """The Drive credential the run writes its destination with."""
+        return self.destination_token or Token(
+            user=self.user, backend=Token.Backend.DRIVE
+        )
+
     def set_status(self, status: str) -> None:
         """Save a new status of this run, and nothing else."""
         self.status = status
