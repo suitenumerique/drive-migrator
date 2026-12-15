@@ -41,8 +41,8 @@ class RejectedFilesArchive:
 
     @staticmethod
     def clear_previous_runs(run: MigrationRun) -> None:
-        """Delete the zips of the earlier runs of run's workspace, and the zip
-        of an earlier attempt of run, so nothing links them any more.
+        """Delete the zips of the earlier runs of run's workspace, so nothing
+        links them any more.
 
         A zip S3 failed to delete is only unlinked: the next run of its
         destination overwrites it.
@@ -51,11 +51,8 @@ class RejectedFilesArchive:
             workspace_id=run.workspace_id,
             destination_metadata__has_key=REJECTED_FILES_S3_KEY,
         ).exclude(id=run.id)
-        # run itself is changed on the instance the export goes on saving.
-        for cleared in [*earlier_runs, run]:
-            s3_key = cleared.destination_metadata.pop(REJECTED_FILES_S3_KEY, None)
-            if s3_key is None:
-                continue
+        for cleared in earlier_runs:
+            s3_key = cleared.destination_metadata.pop(REJECTED_FILES_S3_KEY)
             try:
                 ArchiveManager().delete_file(s3_key)
             # Broad on purpose: S3 being unreachable must not block a new run.

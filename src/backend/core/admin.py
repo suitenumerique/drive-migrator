@@ -4,25 +4,22 @@ import csv
 import re
 
 from django import forms
-from django.contrib import admin, messages
+from django.contrib import admin
 from django.contrib.auth import admin as auth_admin
 from django.core.exceptions import PermissionDenied
 from django.db.models import F, OuterRef, Subquery
 from django.http import (
     Http404,
     HttpResponse,
-    HttpResponseRedirect,
     StreamingHttpResponse,
 )
 from django.urls import path, reverse
-from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 from django.utils.translation import gettext_lazy as _
 
 from django_celery_results.admin import TaskResultAdmin
 from django_celery_results.models import TaskResult
 
-from core.api.views.workspaces_process import push_workspace_task
 from core.destinations.drive.drive_backend import clear_drive_tokens
 from core.destinations.resana.resana_backend import ResanaBackend
 from core.processing.integrity import REPORT_COLUMNS, Stage, rows_by_severity
@@ -357,8 +354,6 @@ class WorkspaceAdmin(admin.ModelAdmin):
             kwargs["widget"] = IntegrityTrackingSelect
         return super().formfield_for_dbfield(db_field, request, **kwargs)
 
-    change_form_template = "admin/workspace_retry_failed.html"
-
     actions = ["export_as_csv"]
 
     @admin.display(description="User email", ordering="current_run_user_email")
@@ -441,40 +436,6 @@ class WorkspaceAdmin(admin.ModelAdmin):
         ]
 
     export_as_csv.short_description = "Export Selected"
-
-    def change_view(self, request, object_id, form_url="", extra_context=None):
-        obj = Workspace.objects.get(id=object_id)
-
-        return super().change_view(
-            request,
-            object_id,
-            form_url,
-            extra_context={"obj": obj},
-        )
-
-    def response_change(self, request, obj):
-        if "_retry-failed" in request.POST:
-            failed = obj.current_migration_run()
-            if (
-                obj.run_status != Workspace.Status.FAILURE
-                # Copied from before MigrationRun: nothing says where to retry.
-                or not failed.destination
-            ):
-                messages.error(request, "Can only retry failed workspaces.")
-                return HttpResponseRedirect(".")
-
-            # The failed run is queued again, as the failed destinations of
-            # the workspace were. Switched only if still failed, so a second
-            # click queues nothing.
-            switched = MigrationRun.objects.filter(
-                id=failed.id, status=MigrationRun.Status.FAILURE
-            ).update(status=MigrationRun.Status.PENDING, updated_at=timezone.now())
-            if switched:
-                failed.refresh_from_db()
-                push_workspace_task(failed)
-            return HttpResponseRedirect(".")
-
-        return super().response_change(request, obj)
 
 
 @admin.register(models.Organization)

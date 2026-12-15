@@ -342,25 +342,6 @@ def test_clear_previous_runs_deletes_the_zips_of_earlier_runs():
     assert elsewhere.destination_metadata == {"rejected_files_s3_key": "else.zip"}
 
 
-def test_clear_previous_runs_deletes_the_zip_of_an_earlier_attempt_of_the_run():
-    """A retried run no longer links the zip of its failed attempt, in the
-    database and on the instance the export goes on saving."""
-    run = _fake_run(
-        status="PENDING",
-        destination_metadata={"root_id": "r-1", "rejected_files_s3_key": "fake.zip"},
-    )
-
-    with patch(
-        "core.processing.rejected_files.ArchiveManager.delete_file"
-    ) as delete_file:
-        RejectedFilesArchive.clear_previous_runs(run)
-
-    delete_file.assert_called_once_with("fake.zip")
-    assert run.destination_metadata == {"root_id": "r-1"}
-    run.refresh_from_db()
-    assert run.destination_metadata == {"root_id": "r-1"}
-
-
 def test_clear_previous_runs_still_unlinks_the_zips_when_s3_fails():
     """S3 being down must not stop a new run from starting."""
     workspace = WorkspaceFactory()

@@ -260,8 +260,6 @@ def export(self, data):  # pylint: disable=unused-argument
         # migration_run_id is bound in the contextvars above.
         logger.warning("migration_run_not_pending", status=run.status)
         return False
-    # A run retried from the admin starts again from scratch.
-    run.reset_errors()
     RejectedFilesArchive.clear_previous_runs(run)
     log_token_status(
         logger,

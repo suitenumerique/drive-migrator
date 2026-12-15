@@ -64,8 +64,7 @@ def push_workspace_task(run: MigrationRun) -> None:
 
 class WorkspacesProcessAPIView(APIView):
     def create_export(self, user, workspace, destination):
-        # A workspace shown with a run, finished or not, is not migrated again
-        # from here: the admin relaunches failed runs.
+        # A workspace shown with a run, finished or not, is not migrated again.
         if workspace.current_migration_run() is not None:
             raise APIException("WorkspaceAlreadyExporting")
         try:

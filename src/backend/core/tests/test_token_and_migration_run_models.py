@@ -602,16 +602,3 @@ def test_prefetched_runs_come_with_their_relations(django_assert_num_queries):
     with django_assert_num_queries(0):
         assert workspace.current_migration_run().user.email
         assert workspace.latest_migration_run("drive") is not None
-
-
-def test_reset_errors_empties_the_file_errors_of_a_run():
-    """reset_errors() forgets the files an earlier attempt failed to migrate."""
-    run = factories.MigrationRunFactory(
-        download_errors=[{"id": "1", "name": "a", "path": "a", "error": "x"}],
-        upload_errors=[{"path": "b", "error": "y"}],
-    )
-
-    run.reset_errors()
-
-    run.refresh_from_db()
-    assert (run.download_errors, run.upload_errors) == ([], [])

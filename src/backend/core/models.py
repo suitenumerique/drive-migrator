@@ -734,13 +734,6 @@ class MigrationRun(BaseModel):
             )
         return bool(left)
 
-    def reset_errors(self) -> None:
-        """Clear the file errors of an earlier attempt of this run, so its
-        mails do not report them."""
-        self.download_errors = []
-        self.upload_errors = []
-        self.save(update_fields=["download_errors", "upload_errors", "updated_at"])
-
     @property
     def workspace_status(self) -> str:
         """This run's status as the workspace API names it (Workspace.Status)."""

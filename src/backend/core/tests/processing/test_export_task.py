@@ -317,24 +317,6 @@ def test_export_clears_previous_run_rejected_files_before_starting(
         export(EXPORT_DATA)  # pylint: disable=no-value-for-parameter
 
 
-def test_export_resets_the_errors_of_an_earlier_attempt_before_starting(run):
-    """A retried run does not report the file errors of its failed attempt."""
-    source_backend = MagicMock()
-
-    def check_reset(_run):
-        run.reset_errors.assert_called_once_with()
-        raise RuntimeError("stop")
-
-    source_backend.begin_export.side_effect = check_reset
-    with (
-        patch("core.processing.tasks._get_run", return_value=run),
-        patch("core.processing.tasks.SourceManager") as mock_sm,
-        pytest.raises(RuntimeError, match="stop"),
-    ):
-        mock_sm.return_value.get_backend.return_value = source_backend
-        export(EXPORT_DATA)  # pylint: disable=no-value-for-parameter
-
-
 def test_export_does_not_save_download_errors_when_all_files_succeed(run, settings):
     """export() does not touch/save download_errors when no file failed."""
     settings.MIGRATION_FILE_LIMIT_PER_WORKSPACE = 0
