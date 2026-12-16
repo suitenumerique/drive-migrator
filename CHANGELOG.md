@@ -11,6 +11,8 @@ and this project adheres to
 ### Added
 
 - frontend: added search to the organization select menu #364
+- frontend: show the full admin workspace title in a tooltip
+- frontend: show a toast when the Resana refresh succeeds #365
 - backend: enable a feature flag for chosen users
 - backend: keep the request_id of each migration run to find its logs
 - Integrate a new Drive `"user_exchanged_token"` auth mode, exchanging the
@@ -35,7 +37,6 @@ and this project adheres to
 
 ### Added
 
-- frontend: show the full admin workspace title in a tooltip
 - backend: mail the user to log in again when a token stops a migration #361
 
 ### Fixed
