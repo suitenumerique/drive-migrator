@@ -50,17 +50,16 @@ class ServiceTokenExpired(DestinationTokenExpired):
 
 
 class ServiceBackend(TokenExchangeMixin):
-    """A backend of another service, storing its token in other user fields."""
+    """A backend of another service, storing its token in the given row."""
 
-    exchanged_token_field = "service_token"
-    exchanged_token_expires_at_field = "service_token_expires_at"
     token_exchange_audience_setting = "SERVICE_TOKEN_EXCHANGE_AUDIENCE"
     token_exchange_scope_setting = "SERVICE_TOKEN_EXCHANGE_SCOPE"
     token_exchange_label = "Service (Menshen)"
     token_expired_error = ServiceTokenExpired
 
-    def __init__(self, user):
+    def __init__(self, user, token):
         self._user = user
+        self._token = token
         self.session = RetryingSession("DRIVE", logging.getLogger(__name__))
         self._load_exchanged_token()
 
@@ -78,16 +77,21 @@ def fixture_service_user(settings):
     return SimpleNamespace(
         id=42,
         email="user@example.com",
-        service_token="",
-        service_token_expires_at=None,
-        save=MagicMock(),
     )
 
 
+@pytest.fixture(name="service_token")
+def fixture_service_token():
+    """The row of the exchanged token, not stored yet."""
+    return SimpleNamespace(access_token="", expires_at=None, save=MagicMock())
+
+
 @freeze_time("2026-12-11 10:00:00")
-def test_token_exchange_mixin_uses_the_backend_configuration(service_user):
+def test_token_exchange_mixin_uses_the_backend_configuration(
+    service_user, service_token
+):
     """The exchange is sent with the backend's audience and scope, and stored in
-    its user fields."""
+    the backend's row."""
     with responses.RequestsMock() as http:
         menshen_call = http.post(
             MENSHEN_URL,
@@ -100,26 +104,26 @@ def test_token_exchange_mixin_uses_the_backend_configuration(service_user):
             },
         )
         with patch.object(menshen, "logger") as mock_logger:
-            backend = ServiceBackend(service_user)
+            backend = ServiceBackend(service_user, service_token)
             backend.exchange()
 
     form = parse_qs(menshen_call.calls[0].request.body)
     assert form["audience"] == ["service"]
     assert form["scope"] == ["files"]
-    assert decrypt_token(service_user.service_token) == "service-tok"
-    assert service_user.service_token_expires_at == timezone.now() + timedelta(hours=1)
-    service_user.save.assert_called_once_with(
-        update_fields=["service_token", "service_token_expires_at", "updated_at"]
-    )
+    assert decrypt_token(service_token.access_token) == "service-tok"
+    assert service_token.expires_at == timezone.now() + timedelta(hours=1)
+    service_token.save.assert_called_once_with()
     assert mock_logger.info.call_args.args[1] == "Service (Menshen)"
-    assert ServiceBackend(service_user)._access_token == "service-tok"
+    assert ServiceBackend(service_user, service_token)._access_token == "service-tok"
 
 
-def test_token_exchange_mixin_raises_the_backend_expired_error(service_user):
+def test_token_exchange_mixin_raises_the_backend_expired_error(
+    service_user, service_token
+):
     """A refused subject token raises the backend's own expired token error."""
     with responses.RequestsMock() as http:
         http.post(MENSHEN_URL, status=400, json={"error": "invalid_grant"})
         with pytest.raises(ServiceTokenExpired):
-            ServiceBackend(service_user).exchange()
+            ServiceBackend(service_user, service_token).exchange()
 
-    service_user.save.assert_not_called()
+    service_token.save.assert_not_called()

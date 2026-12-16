@@ -163,7 +163,7 @@ def test_copy_builds_one_run_per_stored_task():
 def test_copy_keeps_the_drive_token_exchanged_with_menshen():
     """A Drive run writes with the exchanged token, the ProConnect one stays."""
     expires_at = timezone.now() + timedelta(days=7)
-    user = factories.UserFactory(
+    user = _legacy_user(
         oidc_access_token="oidc-access",
         drive_exchanged_token="enc-exchanged",
         drive_exchanged_token_expires_at=expires_at,

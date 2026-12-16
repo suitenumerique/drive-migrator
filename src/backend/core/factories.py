@@ -22,8 +22,6 @@ class UserFactory(factory.django.DjangoModelFactory):
     email = factory.Faker("email")
     language = factory.fuzzy.FuzzyChoice([lang[0] for lang in settings.LANGUAGES])
     password = make_password("password")
-    drive_exchanged_token = ""
-    drive_exchanged_token_expires_at = None
 
     @classmethod
     def _create(cls, model_class, *args, **kwargs):
@@ -62,6 +60,10 @@ _TOKEN_ARGUMENTS = {
         "oidc_access_token": "access_token",
         "oidc_refresh_token": "refresh_token",
         "oidc_token_expires_at": "expires_at",
+    },
+    models.Token.Backend.DRIVE_EXCHANGED: {
+        "drive_exchanged_token": "access_token",
+        "drive_exchanged_token_expires_at": "expires_at",
     },
 }
 _EXTRA_INFO_KEYS = {"resana_session_id", "resana_csrf_token"}

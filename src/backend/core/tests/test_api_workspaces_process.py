@@ -28,7 +28,7 @@ from core.backends.destination import DestinationTokenExpired
 from core.destinations.drive.backend import DriveDestinationBackend
 from core.encryption import decrypt_token, encrypt_token
 from core.factories import latest_token
-from core.models import ExtraTaskInfo, MigrationRun, Workspace
+from core.models import ExtraTaskInfo, MigrationRun, Token, Workspace
 from core.retrying_session import _max_attempts_cap
 from core.sources.resana.token_manager import ResanaTokenExpired
 
@@ -127,7 +127,11 @@ def test_drive_token_exchange_runs_once_at_launch():
     ):
         _make_view().validation(user, _workspace_data(workspace, "drive"), [workspace])
 
-    mock_cls.assert_called_once_with(user)
+    (called_user, token), _ = mock_cls.call_args
+    assert called_user == user
+    # A new Token for this launch, saved by the exchange.
+    assert token.backend == Token.Backend.DRIVE_EXCHANGED
+    assert token._state.adding  # pylint: disable=protected-access
     mock_cls.return_value.exchange.assert_called_once_with()
     mock_raw.assert_not_called()
 

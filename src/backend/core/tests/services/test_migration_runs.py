@@ -75,3 +75,15 @@ def test_starting_a_run_keeps_no_credential_it_does_not_use():
 
     assert run.source_token is None
     assert run.destination_token is None
+
+
+def test_a_drive_run_keeps_the_token_exchanged_at_launch(settings):
+    """With token exchange, the run writes with the last exchanged token."""
+    settings.DRIVE_AUTH_MODE = "user_exchanged_token"
+    user = factories.UserFactory()
+    factories.TokenFactory(user=user, backend=Token.Backend.DRIVE)
+    exchanged = factories.TokenFactory(user=user, backend=Token.Backend.DRIVE_EXCHANGED)
+
+    run = start_migration_run(factories.WorkspaceFactory(), "drive", user=user)
+
+    assert run.destination_token == exchanged

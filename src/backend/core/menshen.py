@@ -63,17 +63,16 @@ def is_invalid_grant(response) -> bool:
 
 class TokenExchangeMixin:
     """Exchange the user's token with Menshen for a token to the backend's
-    service, stored on the user so queued Celery tasks can use it.
+    service, stored in a Token so queued Celery tasks can use it.
 
-    The backend sets the class attributes below and provides `_user`, `session`
-    (a RetryingSession), `_access_token` and `_token_expires_at`. It calls
-    `_load_exchanged_token()` once built, and implements `_get_subject_token()`.
-    The exchanged token is refreshed by exchanging again: `_refresh()`.
+    The backend sets the class attributes below and provides `_user`, `_token`
+    (the Token row holding the exchanged token, saved on exchange if new),
+    `session` (a RetryingSession), `_access_token` and `_token_expires_at`. It
+    calls `_load_exchanged_token()` once built, and implements
+    `_get_subject_token()`. The exchanged token is refreshed by exchanging
+    again into the same row: `_refresh()`.
     """
 
-    # User fields storing the exchanged token (encrypted) and its expiry.
-    exchanged_token_field: str
-    exchanged_token_expires_at_field: str
     # Settings holding the service's audience in Menshen and the requested scope.
     token_exchange_audience_setting: str
     token_exchange_scope_setting: str
@@ -84,6 +83,7 @@ class TokenExchangeMixin:
 
     # Provided by the backend.
     _user: Any
+    _token: Any
     session: RetryingSession
     _access_token: str | None
     _token_expires_at: datetime | None
@@ -93,12 +93,9 @@ class TokenExchangeMixin:
         raise NotImplementedError
 
     def _load_exchanged_token(self) -> None:
-        """Use the exchanged token stored on the user, if any."""
-        stored = getattr(self._user, self.exchanged_token_field)
-        self._access_token = decrypt_token(stored) or None
-        self._token_expires_at = getattr(
-            self._user, self.exchanged_token_expires_at_field
-        )
+        """Use the exchanged token stored in the backend's Token, if any."""
+        self._access_token = decrypt_token(self._token.access_token) or None
+        self._token_expires_at = self._token.expires_at
 
     def exchange(self) -> None:
         """Exchange the user's token for one to the service, and store it."""
@@ -159,19 +156,10 @@ class TokenExchangeMixin:
         self._token_expires_at = timezone.now() + timedelta(
             seconds=exchanged.expires_in
         )
-        setattr(
-            self._user, self.exchanged_token_field, encrypt_token(self._access_token)
-        )
-        setattr(
-            self._user, self.exchanged_token_expires_at_field, self._token_expires_at
-        )
-        self._user.save(
-            update_fields=[
-                self.exchanged_token_field,
-                self.exchanged_token_expires_at_field,
-                "updated_at",
-            ]
-        )
+        self._token.access_token = encrypt_token(self._access_token)
+        self._token.expires_at = self._token_expires_at
+        # Creates the row of a new exchange, updates it on a refresh.
+        self._token.save()
         logger.info(
             "%s token exchange succeeded for user %s: new exchanged token %s",
             self.token_exchange_label,

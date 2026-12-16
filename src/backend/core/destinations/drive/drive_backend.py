@@ -192,25 +192,22 @@ class DriveTokenExpired(DestinationTokenExpired, RuntimeError):
 
 
 def clear_drive_tokens(user) -> None:
-    """Remove the secrets of every Drive login of user, kept as history, and
-    the token exchanged with Menshen, forcing the user to log in again."""
-    Token.objects.filter(user=user, backend=Token.Backend.DRIVE).update(
+    """Remove the secrets of every Drive login of user and of every token
+    exchanged with Menshen, kept as history, forcing the user to log in again."""
+    Token.objects.filter(
+        user=user, backend__in=[Token.Backend.DRIVE, Token.Backend.DRIVE_EXCHANGED]
+    ).update(
         access_token="", refresh_token="", expires_at=None, updated_at=timezone.now()
-    )
-    user.drive_exchanged_token = ""
-    user.drive_exchanged_token_expires_at = None
-    user.save(
-        update_fields=[
-            "drive_exchanged_token",
-            "drive_exchanged_token_expires_at",
-            "updated_at",
-        ]
     )
 
 
 def describe_drive_tokens(user, token: Token | None = None) -> str:
-    """Describe the stored ProConnect tokens and their lifetime for logs, never
-    their value: token, by default the one of the user's last login."""
+    """Describe the stored Drive tokens and their lifetime for logs, never their
+    value: token, by default those of the user's last login and exchange. The
+    ProConnect token, subject of an exchange, is the one of the last login."""
+    exchanged_token = None
+    if token is not None and token.backend == Token.Backend.DRIVE_EXCHANGED:
+        exchanged_token, token = token, None
     token = token or Token.objects.latest_for(user, Token.Backend.DRIVE)
     access = "access token missing"
     if token and token.access_token:
@@ -221,11 +218,14 @@ def describe_drive_tokens(user, token: Token | None = None) -> str:
         else "refresh token missing"
     )
     if get_drive_auth_mode() == DriveAuthMode.USER_EXCHANGED_TOKEN:
+        exchanged_token = exchanged_token or Token.objects.latest_for(
+            user, Token.Backend.DRIVE_EXCHANGED
+        )
         exchanged = "exchanged token missing"
-        if user.drive_exchanged_token:
+        if exchanged_token and exchanged_token.access_token:
             exchanged = (
                 "exchanged token present, "
-                f"{describe_access_expiry(user.drive_exchanged_token_expires_at)}"
+                f"{describe_access_expiry(exchanged_token.expires_at)}"
             )
         return (
             f"Drive (Menshen) tokens for user {user.id}: {exchanged}; "
@@ -718,21 +718,27 @@ class DriveUserExchangedTokenBackend(TokenExchangeMixin, DriveBackend):
     ProConnect token. Targets /external_api/v1.0/.
 
     The exchange happens when a migration starts, for a token that outlives the
-    ProConnect one: it is stored on the user so queued Celery tasks can use it.
-    The ProConnect token, the subject of the exchange, is kept fresh by
+    ProConnect one: each exchange is a new Token, which the run keeps and
+    refreshes by exchanging again. The ProConnect token, the subject of the
+    exchange, is the one of the user's last login, kept fresh by
     DriveUserTokenBackend.
     """
 
-    exchanged_token_field = "drive_exchanged_token"  # noqa: S105
-    exchanged_token_expires_at_field = "drive_exchanged_token_expires_at"  # noqa: S105
     token_exchange_audience_setting = "DRIVE_TOKEN_EXCHANGE_AUDIENCE"  # noqa: S105
     token_exchange_scope_setting = "DRIVE_TOKEN_EXCHANGE_SCOPE"  # noqa: S105
     token_exchange_label = "Drive (Menshen)"  # noqa: S105
     token_expired_error = DriveTokenExpired
 
-    def __init__(self, user):
+    def __init__(self, user, token: Token | None = None):
         super().__init__()
         self._user = user
+        if token is None:
+            token = Token.objects.latest_for(user, Token.Backend.DRIVE_EXCHANGED)
+        elif token.backend != Token.Backend.DRIVE_EXCHANGED:
+            # A ProConnect credential, never exchanged: the next exchange
+            # stores a new Token instead of overwriting it.
+            token = None
+        self._token = token or Token(user=user, backend=Token.Backend.DRIVE_EXCHANGED)
         self._load_exchanged_token()
 
     def _get_subject_token(self) -> str:
@@ -740,12 +746,13 @@ class DriveUserExchangedTokenBackend(TokenExchangeMixin, DriveBackend):
         return DriveUserTokenBackend(self._user).get_token()
 
     def _can_refresh(self) -> bool:
-        return bool(self._user.oidc_refresh_token)
+        subject = Token.objects.latest_for(self._user, Token.Backend.DRIVE)
+        return bool(subject and subject.refresh_token)
 
 
 def make_user_drive_backend(user, token: Token | None = None) -> DriveBackend:
     """Return the backend acting as the user for the configured auth mode: with
-    token, by default the one of the user's last login."""
+    token, by default the one of the user's last login or exchange."""
     if get_drive_auth_mode() == DriveAuthMode.USER_EXCHANGED_TOKEN:
-        return DriveUserExchangedTokenBackend(user)
+        return DriveUserExchangedTokenBackend(user, token)
     return DriveUserTokenBackend(user, token)

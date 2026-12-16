@@ -5,6 +5,7 @@ from django.utils.translation import gettext_lazy as _
 
 import structlog
 
+from core.destinations.drive.drive_backend import DriveAuthMode, get_drive_auth_mode
 from core.models import MigrationRun, Token
 
 logger = structlog.get_logger(__name__)
@@ -46,7 +47,7 @@ def start_migration_run(workspace, destination, user=None, force=False):
             else None
         ),
         destination_token=(
-            Token.objects.latest_for(user, Token.Backend.DRIVE)
+            Token.objects.latest_for(user, _drive_token_backend())
             if user is not None and destination == Token.Backend.DRIVE
             else None
         ),
@@ -60,3 +61,11 @@ def start_migration_run(workspace, destination, user=None, force=False):
         force=force,
     )
     return run
+
+
+def _drive_token_backend() -> str:
+    """The Token a Drive run writes with: the one exchanged with Menshen at
+    launch in that mode, else the ProConnect login."""
+    if get_drive_auth_mode() == DriveAuthMode.USER_EXCHANGED_TOKEN:
+        return Token.Backend.DRIVE_EXCHANGED
+    return Token.Backend.DRIVE

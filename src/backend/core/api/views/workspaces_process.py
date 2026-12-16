@@ -22,7 +22,7 @@ from ...destinations.drive.drive_backend import (
     uses_user_identity,
 )
 from ...destinations.resana.resana_backend import ResanaBackend
-from ...models import ExtraTaskInfo, FeatureFlag, MigrationRun
+from ...models import ExtraTaskInfo, FeatureFlag, MigrationRun, Token
 from ...processing.tasks import export
 from ...processing.token_status import log_token_status
 from ...retrying_session import limited_retries
@@ -83,7 +83,10 @@ class WorkspacesProcessAPIView(APIView):
         try:
             with limited_retries(max_attempts=1):
                 if get_drive_auth_mode() == DriveAuthMode.USER_EXCHANGED_TOKEN:
-                    DriveUserExchangedTokenBackend(user).exchange()
+                    # A new Token, which the run started next keeps.
+                    DriveUserExchangedTokenBackend(
+                        user, Token(user=user, backend=Token.Backend.DRIVE_EXCHANGED)
+                    ).exchange()
                 else:
                     DriveUserTokenBackend(user).get_token()
         except RequestException as exc:

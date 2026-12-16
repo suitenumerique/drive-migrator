@@ -31,6 +31,7 @@ from core.destinations.drive.drive_backend import (
     uses_user_identity,
 )
 from core.encryption import decrypt_token, encrypt_token
+from core.factories import latest_token
 from core.retrying_session import limited_retries
 
 pytestmark = pytest.mark.django_db
@@ -104,6 +105,11 @@ def _make_user(
     )
 
 
+def _stored(user, backend):
+    """The plain access token of user's last stored Token on backend."""
+    return decrypt_token(latest_token(user, backend).access_token)
+
+
 # ---------------------------------------------------------------------------
 # Auth mode
 # ---------------------------------------------------------------------------
@@ -159,10 +165,10 @@ def test_exchange_stores_the_exchanged_token(menshen):
     assert request.headers["Authorization"] == f"Basic {credentials}"
     assert request.headers["X-Request-ID"]
     assert request.req_kwargs["timeout"] == 12.0
-    user.refresh_from_db()
-    assert decrypt_token(user.drive_exchanged_token) == "exchanged-tok"
-    assert user.drive_exchanged_token_expires_at == NOW + timedelta(days=3)
-    assert decrypt_token(user.oidc_access_token) == "proconnect-tok"
+    exchanged = latest_token(user, "drive_exchanged")
+    assert decrypt_token(exchanged.access_token) == "exchanged-tok"
+    assert exchanged.expires_at == NOW + timedelta(days=3)
+    assert _stored(user, "drive") == "proconnect-tok"
 
 
 @freeze_time(NOW)
@@ -179,9 +185,8 @@ def test_exchange_refreshes_an_expired_proconnect_token_first(http, menshen):
     assert parse_qs(menshen.calls[0].request.body)["subject_token"] == [
         "new-proconnect-tok"
     ]
-    user.refresh_from_db()
-    assert decrypt_token(user.oidc_access_token) == "new-proconnect-tok"
-    assert decrypt_token(user.drive_exchanged_token) == "exchanged-tok"
+    assert _stored(user, "drive") == "new-proconnect-tok"
+    assert _stored(user, "drive_exchanged") == "exchanged-tok"
 
 
 @freeze_time(NOW)
@@ -196,8 +201,7 @@ def test_exchange_retries_transient_failures(http):
     request_ids = {call.request.headers["X-Request-ID"] for call in http.calls}
     assert len(http.calls) == 2
     assert len(request_ids) == 1
-    user.refresh_from_db()
-    assert decrypt_token(user.drive_exchanged_token) == "exchanged-tok"
+    assert _stored(user, "drive_exchanged") == "exchanged-tok"
 
 
 @freeze_time(NOW)
@@ -243,9 +247,7 @@ def test_exchange_failures_are_mapped_and_store_nothing(
         DriveUserExchangedTokenBackend(user).exchange()
 
     assert len(http.calls) == attempts
-    user.refresh_from_db()
-    assert user.drive_exchanged_token == ""
-    assert user.drive_exchanged_token_expires_at is None
+    assert latest_token(user, "drive_exchanged") is None
     message, *args = mock_logger.warning.call_args.args
     assert message % tuple(args) == (
         f"Drive (Menshen) token exchange failed for user {user.id}: {args[-1]}"
@@ -319,8 +321,10 @@ def test_expired_exchanged_token_is_exchanged_again(menshen):
 
     assert token == "exchanged-tok"
     assert menshen.call_count == 1
-    user.refresh_from_db()
-    assert decrypt_token(user.drive_exchanged_token) == "exchanged-tok"
+    # Exchanged again into the same row.
+    exchanged = latest_token(user, "drive_exchanged")
+    assert decrypt_token(exchanged.access_token) == "exchanged-tok"
+    assert user.tokens.filter(backend="drive_exchanged").count() == 1
 
 
 def test_login_leaves_the_exchanged_token_alone():
@@ -337,9 +341,8 @@ def test_login_leaves_the_exchanged_token_alone():
 
     backend._persist_oidc_tokens(user, "new-proconnect-tok")
 
-    user.refresh_from_db()
-    assert decrypt_token(user.oidc_access_token) == "new-proconnect-tok"
-    assert decrypt_token(user.drive_exchanged_token) == "stored-exchanged-tok"
+    assert _stored(user, "drive") == "new-proconnect-tok"
+    assert _stored(user, "drive_exchanged") == "stored-exchanged-tok"
 
 
 # ---------------------------------------------------------------------------
@@ -372,7 +375,7 @@ def test_clear_drive_tokens_clears_the_exchanged_token():
 
     clear_drive_tokens(user)
 
-    user.refresh_from_db()
-    assert user.drive_exchanged_token == ""
-    assert user.drive_exchanged_token_expires_at is None
-    assert user.oidc_access_token == ""
+    for backend in ("drive", "drive_exchanged"):
+        token = latest_token(user, backend)
+        assert token.access_token == ""
+        assert token.expires_at is None
