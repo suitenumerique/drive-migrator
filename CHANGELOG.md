@@ -8,6 +8,8 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [v0.18.0] - 2026-12-16
+
 ### Added
 
 - frontend: added search to the organization select menu #364
@@ -306,7 +308,8 @@ and this project adheres to
 
 - delete unused var in Makefile
 
-[unreleased]: https://github.com/suitenumerique/drive-migrator/compare/v0.17.0...main
+[unreleased]: https://github.com/suitenumerique/drive-migrator/compare/v0.18.0...main
+[v0.18.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.18.0
 [v0.17.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.17.0
 [v0.16.1]: https://github.com/suitenumerique/drive-migrator/releases/v0.16.1
 [v0.16.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.16.0
