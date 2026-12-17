@@ -31,6 +31,7 @@ from ...sources.resana.token_manager import ResanaTokenExpired, ResanaTokenManag
 from ...utils import is_feature
 from .. import APIException
 from ..destination_accounts import check_user_account
+from ..permissions import IsAuthenticated
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +64,8 @@ def push_workspace_task(run: MigrationRun) -> None:
 
 
 class WorkspacesProcessAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
     def create_export(self, user, workspace, destination):
         # A workspace shown with a run, finished or not, is not migrated again.
         if workspace.current_migration_run() is not None:

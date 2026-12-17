@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Fixed
+
+- permission on WorkspacesProcessAPIView: is_authenticated #383
+
 ## [v0.19.0] - 2026-12-18
 
 ### Added
