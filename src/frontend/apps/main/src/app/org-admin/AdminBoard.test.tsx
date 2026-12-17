@@ -244,6 +244,7 @@ describe('AdminBoard', () => {
         syncing={false}
         syncFeedback={{ kind: 'success' }}
         onDismissSyncFeedback={dismiss}
+        onReconnect={jest.fn()}
         dataRevision={0}
       />,
     );
