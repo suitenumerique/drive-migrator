@@ -20,6 +20,7 @@ from ...destinations.drive.drive_backend import (
     uses_user_identity,
 )
 from ...destinations.resana.resana_backend import ResanaBackend
+from ...destinations.tribu.upload_broker import exchange_upload_broker_token
 from ...models import ExtraTaskInfo, FeatureFlag, Workspace
 from ...processing.tasks import export
 from ...processing.token_status import log_token_status
@@ -89,6 +90,19 @@ class WorkspacesProcessAPIView(APIView):
             raise APIException("DriveTokenRequired") from exc
 
     @staticmethod
+    def ensure_tribu_token(user):
+        """Exchange the user's upload-broker token now, so the migration has
+        one, and a refusal shows at launch."""
+        try:
+            with limited_retries(max_attempts=1):
+                exchange_upload_broker_token(user)
+        except RequestException as exc:
+            logger.warning("Could not exchange the upload-broker token: %s", exc)
+            raise APIException("DestinationUnavailable") from exc
+        except Exception as exc:  # noqa: BLE001
+            raise APIException("DriveTokenRequired") from exc
+
+    @staticmethod
     def ensure_resana_source_token(user):
         """Make sure the user's Resana session can be used or renewed."""
         try:
@@ -104,6 +118,7 @@ class WorkspacesProcessAPIView(APIView):
         """
         check_resana_user = False
         check_drive_token = False
+        check_tribu_token = False
         check_resana_source_token = False
         for workspace in workspaces:
             types = data.get(str(workspace.id))
@@ -111,6 +126,8 @@ class WorkspacesProcessAPIView(APIView):
                 check_resana_user = True
             if "drive" in types:
                 check_drive_token = True
+            if "tribu" in types:
+                check_tribu_token = True
             if workspace.source_type == "resana":
                 check_resana_source_token = True
 
@@ -130,6 +147,9 @@ class WorkspacesProcessAPIView(APIView):
 
         if check_drive_token and uses_user_identity():
             self.ensure_drive_token(user)
+
+        if check_tribu_token:
+            self.ensure_tribu_token(user)
 
         if check_resana_source_token:
             self.ensure_resana_source_token(user)

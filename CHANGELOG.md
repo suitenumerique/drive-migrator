@@ -19,6 +19,9 @@ and this project adheres to
 - backend: keep the request_id of each migration run to find its logs
 - Integrate a new Drive `"user_exchanged_token"` auth mode, exchanging the
   ProConnect token with Menshen
+- Add a `tribu` destination. It sends the workspace archive to Tribu through
+  upload-broker (`UPLOAD_BROKER_*` settings). The token comes from Menshen.
+  `TRIBU_FRONTEND_URL` sets the Tribu link shown at the end of a migration
 
 ### Fixed
 

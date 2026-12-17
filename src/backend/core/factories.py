@@ -27,6 +27,8 @@ class UserFactory(factory.django.DjangoModelFactory):
     oidc_token_expires_at = None
     drive_exchanged_token = ""
     drive_exchanged_token_expires_at = None
+    upload_broker_exchanged_token = ""
+    upload_broker_exchanged_token_expires_at = None
     resana_access_token = ""
     resana_refresh_token = ""
     resana_token_expires_at = None

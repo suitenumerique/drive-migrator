@@ -156,6 +156,45 @@ def test_drive_token_exchange_failure_is_mapped(error, error_name):
     assert exc_info.value.detail["error_name"] == error_name
 
 
+def test_tribu_token_exchange_runs_once_at_launch():
+    """Launching a migration to Tribu exchanges the upload-broker token."""
+    user = factories.UserFactory()
+    workspace = factories.WorkspaceFactory()
+
+    with patch(
+        "core.api.views.workspaces_process.exchange_upload_broker_token"
+    ) as mock_exchange:
+        _make_view().validation(user, _workspace_data(workspace, "tribu"), [workspace])
+
+    mock_exchange.assert_called_once_with(user)
+
+
+@pytest.mark.parametrize(
+    "error, error_name",
+    [
+        (DestinationTokenExpired(), "DriveTokenRequired"),
+        (requests.ConnectionError(), "DestinationUnavailable"),
+        (requests.HTTPError(), "DestinationUnavailable"),
+    ],
+)
+def test_tribu_token_exchange_failure_is_mapped(error, error_name):
+    """A refused ProConnect token sends the user back to log in; an unreachable
+    or misconfigured Menshen does not."""
+    user = factories.UserFactory()
+    workspace = factories.WorkspaceFactory()
+
+    with (
+        patch(
+            "core.api.views.workspaces_process.exchange_upload_broker_token",
+            side_effect=error,
+        ),
+        pytest.raises(APIException) as exc_info,
+    ):
+        _make_view().validation(user, _workspace_data(workspace, "tribu"), [workspace])
+
+    assert exc_info.value.detail["error_name"] == error_name
+
+
 @override_settings(DRIVE_AUTH_MODE="service_account")
 def test_drive_service_account_mode_skips_token_check():
     """DRIVE_AUTH_MODE=service_account → DriveUserTokenBackend never instantiated."""

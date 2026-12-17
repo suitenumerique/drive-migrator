@@ -47,6 +47,7 @@ from main.configurations import (
     OsmoseMixin,
     ResanaMixin,
     StorageMixin,
+    TribuMixin,
 )
 from main.configurations.paths import (  # pylint: disable=unused-import
     BASE_DIR,
@@ -73,6 +74,7 @@ class Base(
     ResanaMixin,
     DriveMixin,
     OsmoseMixin,
+    TribuMixin,
     Configuration,
 ):
     """

@@ -70,6 +70,8 @@ class UserAdmin(auth_admin.UserAdmin):
                     "oidc_token_expires_at",
                     "drive_exchanged_token",
                     "drive_exchanged_token_expires_at",
+                    "upload_broker_exchanged_token",
+                    "upload_broker_exchanged_token_expires_at",
                 ),
                 "classes": ("collapse",),
             },
@@ -130,6 +132,8 @@ class UserAdmin(auth_admin.UserAdmin):
             "oidc_token_expires_at",
             "drive_exchanged_token",
             "drive_exchanged_token_expires_at",
+            "upload_broker_exchanged_token",
+            "upload_broker_exchanged_token_expires_at",
         )
         return fields
 
