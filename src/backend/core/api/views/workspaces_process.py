@@ -3,11 +3,13 @@ import logging
 from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError
+from django.db.models import QuerySet
 
 import structlog
 from django_celery_results.models import TaskResult
 from requests.exceptions import RequestException
 from rest_framework.exceptions import ValidationError
+from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -22,7 +24,7 @@ from ...destinations.drive.drive_backend import (
     uses_user_identity,
 )
 from ...destinations.resana.resana_backend import ResanaBackend
-from ...models import ExtraTaskInfo, FeatureFlag, MigrationRun, Token
+from ...models import ExtraTaskInfo, FeatureFlag, MigrationRun, Token, User, Workspace
 from ...processing.tasks import export
 from ...processing.token_status import log_token_status
 from ...retrying_session import limited_retries
@@ -66,7 +68,7 @@ def push_workspace_task(run: MigrationRun) -> None:
 class WorkspacesProcessAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
-    def create_export(self, user, workspace, destination):
+    def create_export(self, user: User, workspace: Workspace, destination: str) -> None:
         # A workspace shown with a run, finished or not, is not migrated again.
         if workspace.current_migration_run() is not None:
             raise APIException("WorkspaceAlreadyExporting")
@@ -79,7 +81,7 @@ class WorkspacesProcessAPIView(APIView):
         posthog_capture("migration_started", user, run=run)
 
     @staticmethod
-    def ensure_drive_token(user):
+    def ensure_drive_token(user: User) -> None:
         """Make sure the user's Drive token can be used or refreshed. With token
         exchange, exchange it now, so the migration has a token that outlives
         the ProConnect one."""
@@ -99,7 +101,7 @@ class WorkspacesProcessAPIView(APIView):
             raise APIException("DriveTokenRequired") from exc
 
     @staticmethod
-    def ensure_resana_source_token(user):
+    def ensure_resana_source_token(user: User) -> None:
         """Make sure the user's Resana session can be used or renewed."""
         try:
             ResanaTokenManager(user).ensure_offline_token()
@@ -108,7 +110,9 @@ class WorkspacesProcessAPIView(APIView):
         except RequestException as exc:
             raise APIException("SourceUnavailable") from exc
 
-    def validation(self, user, data, workspaces):
+    def validation(
+        self, user: User, data: dict[str, list[str]], workspaces: QuerySet[Workspace]
+    ) -> None:
         """
         Here we want to make sure the user exist on Resana if we are going to export to Resana at least one workspace.
         """
@@ -172,7 +176,7 @@ class WorkspacesProcessAPIView(APIView):
             )
         return types[0]
 
-    def post(self, request):
+    def post(self, request: Request) -> Response:
         if not is_feature(FeatureFlag.Name.ALLOW_NEW_TASKS, request.user):
             raise APIException("FeatureNotEnabled")
 
