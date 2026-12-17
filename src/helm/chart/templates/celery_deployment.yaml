@@ -1,48 +1,56 @@
-{{- $envVars := include "template.common.env" (list . .Values.celery) -}}
-{{- $fullName := include "template.celery.fullname" . -}}
-{{- $component := "celery" -}}
+{{- /*
+StatefulSet of a migration worker, with its local storage: the shared
+workers, then one per pool of celeryDedicatedWorkers.
+*/ -}}
+{{- define "template.celery.statefulset" -}}
+{{- $root := .root -}}
+{{- $values := .values -}}
+{{- $fullName := .fullName -}}
+{{- $component := .component -}}
+{{- $command := .command -}}
+{{- $envVars := include "template.common.env" (list $root $values) -}}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: {{ $fullName }}
-  namespace: {{ .Release.Namespace | quote }}
+  namespace: {{ $root.Release.Namespace | quote }}
   labels:
-    {{- include "template.common.labels" (list . $component) | nindent 4 }}
+    {{- include "template.common.labels" (list $root $component) | nindent 4 }}
 spec:
-  replicas: {{ .Values.celery.replicas }}
+  replicas: {{ $values.replicas }}
   selector:
     matchLabels:
-      {{- include "template.common.selectorLabels" (list . $component) | nindent 6 }}
+      {{- include "template.common.selectorLabels" (list $root $component) | nindent 6 }}
   template:
     metadata:
       annotations:
-        {{- with .Values.celery.podAnnotations }}
+        {{- with $values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
       labels:
-        {{- include "template.common.selectorLabels" (list . $component) | nindent 8 }}
+        {{- include "template.common.selectorLabels" (list $root $component) | nindent 8 }}
     spec:
       securityContext:
         runAsUser: 1001
         runAsGroup: 0
         fsGroup: 0
-      {{- if $.Values.image.credentials }}
+      {{- if $root.Values.image.credentials }}
       imagePullSecrets:
-        - name: {{ include "template.secret.dockerconfigjson.name" (dict "fullname" (include "template.fullname" .) "imageCredentials" $.Values.image.credentials) }}
+        - name: {{ include "template.secret.dockerconfigjson.name" (dict "fullname" (include "template.fullname" $root) "imageCredentials" $root.Values.image.credentials) }}
       {{- end}}
-      shareProcessNamespace: {{ .Values.celery.shareProcessNamespace }}
+      shareProcessNamespace: {{ $values.shareProcessNamespace }}
       containers:
-        {{- with .Values.celery.sidecars }}
+        {{- with $values.sidecars }}
           {{- toYaml . | nindent 8 }}
         {{- end }}
-        - name: {{ .Chart.Name }}
-          image: "{{ (.Values.celery.image | default dict).repository | default .Values.image.repository }}:{{ (.Values.celery.image | default dict).tag | default .Values.image.tag }}"
-          imagePullPolicy: {{ (.Values.celery.image | default dict).pullPolicy | default .Values.image.pullPolicy }}
-          {{- with .Values.celery.command }}
+        - name: {{ $root.Chart.Name }}
+          image: "{{ ($values.image | default dict).repository | default $root.Values.image.repository }}:{{ ($values.image | default dict).tag | default $root.Values.image.tag }}"
+          imagePullPolicy: {{ ($values.image | default dict).pullPolicy | default $root.Values.image.pullPolicy }}
+          {{- with $command }}
           command:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- with .Values.celery.args }}
+          {{- with $values.args }}
           args:
             {{- toYaml . | nindent 12 }}
           {{- end }}
@@ -50,63 +58,63 @@ spec:
             {{- if $envVars}}
             {{- $envVars | indent 12 }}
             {{- end }}
-          {{- with .Values.celery.securityContext }}
+          {{- with $values.securityContext }}
           securityContext:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if .Values.celery.probes.liveness }}
+          {{- if $values.probes.liveness }}
           livenessProbe:
-            {{- include "template.probes.abstract" .Values.celery.probes.liveness | nindent 12 }}
+            {{- include "template.probes.abstract" $values.probes.liveness | nindent 12 }}
           {{- end }}
-          {{- if .Values.celery.probes.readiness }}
+          {{- if $values.probes.readiness }}
           readinessProbe:
-            {{- include "template.probes.abstract" .Values.celery.probes.readiness | nindent 12 }}
+            {{- include "template.probes.abstract" $values.probes.readiness | nindent 12 }}
           {{- end }}
-          {{- if .Values.celery.probes.startup }}
+          {{- if $values.probes.startup }}
           startupProbe:
-            {{- include "template.probes.abstract" .Values.celery.probes.startup | nindent 12 }}
+            {{- include "template.probes.abstract" $values.probes.startup | nindent 12 }}
           {{- end }}
-          {{- with .Values.celery.resources }}
+          {{- with $values.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           volumeMounts:
             - name: chart-migrator-celery-storage
               mountPath: /data
-            {{- range $index, $value := .Values.mountFiles }}
+            {{- range $index, $value := $root.Values.mountFiles }}
             - name: "files-{{ $index }}"
               mountPath: {{ $value.path }}
               subPath: content
             {{- end }}
-            {{- range $name, $volume := .Values.celery.persistence }}
+            {{- range $name, $volume := $values.persistence }}
             - name: "{{ $name }}"
               mountPath: "{{ $volume.mountPath }}"
             {{- end }}
-            {{- range .Values.celery.extraVolumeMounts }}
+            {{- range $values.extraVolumeMounts }}
             - name: {{ .name }}
               mountPath: {{ .mountPath }}
               subPath: {{ .subPath | default "" }}
               readOnly: {{ .readOnly }}
             {{- end }}
-      {{- with .Values.celery.nodeSelector }}
+      {{- with $values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.celery.affinity }}
+      {{- with $values.affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.celery.tolerations }}
+      {{- with $values.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       volumes:
-        {{- range $index, $value := .Values.mountFiles }}
+        {{- range $index, $value := $root.Values.mountFiles }}
         - name: "files-{{ $index }}"
           configMap:
-            name: "{{ include "template.fullname" $ }}-files-{{ $index }}"
+            name: "{{ include "template.fullname" $root }}-files-{{ $index }}"
         {{- end }}
-        {{- range $name, $volume := .Values.celery.persistence }}
+        {{- range $name, $volume := $values.persistence }}
         - name: "{{ $name }}"
           {{- if eq $volume.type "emptyDir" }}
           emptyDir: {}
@@ -115,7 +123,7 @@ spec:
             claimName: "{{ $fullName }}-{{ $name }}"
           {{- end }}
         {{- end }}
-        {{- range .Values.celery.extraVolumes }}
+        {{- range $values.extraVolumes }}
         - name: {{ .name }}
           {{- if .existingClaim }}
           persistentVolumeClaim:
@@ -145,3 +153,29 @@ spec:
         resources:
           requests:
             storage: 200Gi
+{{- end }}
+
+{{- include "template.celery.statefulset" (dict "root" . "values" .Values.celery "fullName" (include "template.celery.fullname" .) "component" "celery" "command" .Values.celery.command) }}
+{{- range $pool := .Values.celeryDedicatedWorkers }}
+{{- if has $pool.name (list "celery" "admin-sync") }}
+{{- fail (printf "celeryDedicatedWorkers: %q is a reserved queue name" $pool.name) }}
+{{- end }}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" (toString $pool.name)) }}
+{{- fail (printf "celeryDedicatedWorkers: %q must contain only lowercase letters, digits and hyphens" $pool.name) }}
+{{- end }}
+{{- /* A StatefulSet name over 52 characters cannot get its controller-revision-hash label */ -}}
+{{- if gt (len (printf "%s-%s" (include "template.celery.fullname" $) $pool.name)) 52 }}
+{{- fail (printf "celeryDedicatedWorkers: %q makes the StatefulSet name longer than 52 characters" $pool.name) }}
+{{- end }}
+{{- $overrides := omit $pool "name" "concurrency" "command" }}
+{{- $values := mergeOverwrite (deepCopy $.Values.celery) $overrides }}
+{{- /* mergeOverwrite skips zero values: set them directly (replicas: 0, false, [], {}) */ -}}
+{{- range $key, $value := $overrides }}
+{{- if or (not (kindIs "map" $value)) (empty $value) }}
+{{- $_ := set $values $key $value }}
+{{- end }}
+{{- end }}
+{{- $command := $pool.command | default (list "/bin/sh" "-c" (printf "celery -A main.celery_app worker -Q %s --concurrency=%v -l INFO" $pool.name ($pool.concurrency | default 1))) }}
+---
+{{ include "template.celery.statefulset" (dict "root" $ "values" $values "fullName" (printf "%s-%s" (include "template.celery.fullname" $) $pool.name) "component" (printf "celery-%s" $pool.name) "command" $command) }}
+{{- end }}
