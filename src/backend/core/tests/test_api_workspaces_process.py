@@ -53,6 +53,14 @@ def _workspace_data(workspace, dest_type):
     return {str(workspace.id): [dest_type]}
 
 
+def test_process_anonymous():
+    """Anonymous users must not launch an export."""
+    response = APIClient().post(
+        "/api/v1.0/workspaces/process", {"workspaces": {}}, format="json"
+    )
+    assert response.status_code == 401
+
+
 # ---------------------------------------------------------------------------
 # Drive token pre-flight — synchronous refresh attempt
 # ---------------------------------------------------------------------------
