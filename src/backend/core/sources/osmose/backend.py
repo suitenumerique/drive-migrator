@@ -53,7 +53,13 @@ class OsmoseSourceBackend(AbstractSourceBackend):
 
     def _convert_folder(self, osmose_folder) -> SourceFolder:
         """Recursively convert an OsmoseFolder tree to a SourceFolder tree."""
-        source_folder = SourceFolder(name=osmose_folder.name)
+        source_folder = SourceFolder(
+            name=osmose_folder.name,
+            # shortcut: the "id" of an Osmose category is not checked against
+            # the real API; without one, a resumption finds the folder by its
+            # path, missing it if renamed. Check the payload if that happens.
+            id=str((osmose_folder.raw_data or {}).get("id", "")),
+        )
 
         for child in osmose_folder.children:
             source_folder.children.append(self._convert_folder(child))

@@ -613,6 +613,27 @@ def test_create_folder_records_written_files_by_source_id(tmp_path, settings):
     }
 
 
+def test_create_folder_records_written_folders_by_source_id(tmp_path, settings):
+    """written_folders maps each created folder with a source id to its path
+    relative to the workspace root: a resumption finds its folder by it."""
+    settings.APP_WORK_DIR = str(tmp_path)
+    workspace = _make_workspace("ws20b")
+    folder = SourceFolder(
+        name="root",
+        children=[
+            SourceFolder(
+                name="a/b", id="d1", children=[SourceFolder(name="c", id="d2")]
+            ),
+            SourceFolder(name="no id"),
+        ],
+    )
+
+    creator = FolderCreator()
+    creator.create_folder(workspace, folder, _make_backend())
+
+    assert creator.written_folders == {"d1": "a-b", "d2": os.path.join("a-b", "c")}
+
+
 def test_create_folder_records_source_id_on_failed_downloads(tmp_path, settings):
     """failed_files entries carry the source file id."""
     settings.APP_WORK_DIR = str(tmp_path)

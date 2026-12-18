@@ -899,7 +899,7 @@ class ResanaSourceBackend(AbstractSourceBackend):
         separate explore() call.
         """
         members = client.explore(uuid)
-        folder = SourceFolder(name=name)
+        folder = SourceFolder(name=name, id=uuid)
         if not members:
             return folder
         raw = members[0]

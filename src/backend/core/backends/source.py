@@ -41,6 +41,9 @@ class SourceFolder:
     name: str
     children: list["SourceFolder"] = field(default_factory=list)
     files: list[SourceFile] = field(default_factory=list)
+    # Stable across runs, unlike its name: a resumption finds its folder on
+    # the destination by it. Empty when the source has none.
+    id: str = ""
 
 
 @dataclass

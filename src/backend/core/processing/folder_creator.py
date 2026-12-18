@@ -24,7 +24,7 @@ from core.utils import (
 logger = get_task_logger(__name__)
 
 
-class FolderCreator:
+class FolderCreator:  # pylint: disable=too-many-instance-attributes
     def __init__(self):
         self.files_count = None
         self.files_success = 0
@@ -33,6 +33,9 @@ class FolderCreator:
         # Source file id -> path relative to the workspace root, for every file
         # actually written to disk.
         self.written_files = {}
+        # Source folder id -> path relative to the workspace root, for every
+        # folder created on disk.
+        self.written_folders = {}
         # Source file ids whose download returned without error but left no file.
         self.not_written_ids = set()
         self.workspace = None
@@ -89,6 +92,10 @@ class FolderCreator:
             return
         if not os.path.exists(path):
             os.mkdir(path)
+        if folder.id:
+            self.written_folders[folder.id] = os.path.relpath(
+                path, self.get_workspace_path(workspace)
+            )
 
         for child in folder.children:
             self.__create_folder(path, workspace, child, source_backend)

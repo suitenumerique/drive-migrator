@@ -71,7 +71,7 @@ class FileSystemSourceBackend(AbstractSourceBackend):
         workspace.save()
 
     def _build_folder(self, path: str) -> SourceFolder:
-        folder = SourceFolder(name=os.path.basename(path))
+        folder = SourceFolder(name=os.path.basename(path), id=path)
         for entry in os.scandir(path):
             if entry.is_dir():
                 folder.children.append(self._build_folder(entry.path))
