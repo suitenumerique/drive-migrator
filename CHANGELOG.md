@@ -8,6 +8,8 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [v0.19.0] - 2026-12-18
+
 ### Added
 
 - ✨(backend) add the Token and MigrationRun models
@@ -332,7 +334,8 @@ and this project adheres to
 
 - delete unused var in Makefile
 
-[unreleased]: https://github.com/suitenumerique/drive-migrator/compare/v0.18.0...main
+[unreleased]: https://github.com/suitenumerique/drive-migrator/compare/v0.19.0...main
+[v0.19.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.19.0
 [v0.18.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.18.0
 [v0.17.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.17.0
 [v0.16.1]: https://github.com/suitenumerique/drive-migrator/releases/v0.16.1
