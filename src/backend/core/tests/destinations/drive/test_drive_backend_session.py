@@ -126,9 +126,17 @@ def test_delete_item_is_retried_by_the_session(backend):
             Timeout("read timed out"),
             _response(status_code=204),
         ]
-        backend._delete_item("item")
+        backend.delete_item("item")
 
     assert http.delete.call_count == 2
+
+
+def test_delete_item_already_gone_is_fine(backend):
+    with patch_drive_http() as http:
+        http.delete.return_value = _response(status_code=404)
+        backend.delete_item("item")
+
+    http.delete.assert_called_once()
 
 
 def test_notify_upload_ended_is_not_retried_by_the_session(backend, settings):
@@ -219,6 +227,46 @@ def test_sharing_posts_are_retried_on_server_error(backend, call):
         call(backend)
 
     assert http.post.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("call", "error"),
+    [
+        (
+            lambda backend: backend.share_with_user("item", "user-id"),
+            {"code": "invalid", "attr": "role", "detail": "lower or equal"},
+        ),
+        (
+            lambda backend: backend.invite_by_email("item", "jane@example.com"),
+            {"code": "unique_together", "attr": "__all__"},
+        ),
+    ],
+    ids=["share_with_user", "invite_by_email"],
+)
+def test_sharing_already_done_is_fine(backend, call, error):
+    """A resumed run shares again what its failed run already shared."""
+    with patch_drive_http() as http:
+        http.post.return_value = _response(status_code=400, payload={"errors": [error]})
+        assert call(backend) is False
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda backend: backend.share_with_user("item", "user-id"),
+        lambda backend: backend.invite_by_email("item", "jane@example.com"),
+    ],
+    ids=["share_with_user", "invite_by_email"],
+)
+def test_sharing_other_refusals_raise(backend, call):
+    with (
+        patch_drive_http() as http,
+        pytest.raises(HTTPError),
+    ):
+        http.post.return_value = _response(
+            status_code=400, payload={"errors": [{"code": "invalid", "attr": "email"}]}
+        )
+        call(backend)
 
 
 def test_get_item_is_retried_on_server_error(backend):

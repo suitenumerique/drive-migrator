@@ -39,6 +39,10 @@ logger = get_task_logger(__name__)
 
 _UPLOAD_STATE_NOT_PENDING = "item_upload_state_not_pending"
 _EXISTING_ID = "item_create_existing_id"
+# Drive's answers when the email is already invited, or the user already owner:
+# the sharing a resumed run already did.
+_INVITATION_EXISTS = "unique_together"
+_ROLE_NOT_HIGHER = "invalid"
 # Drive caps page_size with its MAX_PAGE_SIZE setting (200 by default).
 _LIST_PAGE_SIZE = 200
 
@@ -80,9 +84,12 @@ _retry_on_transient_error = retry(
 )
 
 
-def _has_error_code(error: HTTPError, status_code: int, code: str) -> bool:
+def _has_error_code(
+    error: HTTPError, status_code: int, code: str, attr: str | None = None
+) -> bool:
     """Check whether error's response is a standardized-error payload carrying
-    the given error code (drf-standardized-errors' {"errors": [{"code": ...}]})."""
+    the given error code (drf-standardized-errors' {"errors": [{"code": ...}]}),
+    on the given attr if any."""
     response = error.response
     if response is None or response.status_code != status_code:
         return False
@@ -91,8 +98,21 @@ def _has_error_code(error: HTTPError, status_code: int, code: str) -> bool:
     except ValueError:
         return False
     return any(
-        error_detail.get("code") == code for error_detail in payload.get("errors", [])
+        error_detail.get("code") == code
+        and (attr is None or error_detail.get("attr") == attr)
+        for error_detail in payload.get("errors", [])
     )
+
+
+def _raise_unless_already_shared(response, code: str, attr: str | None = None) -> bool:
+    """True once shared; False if Drive refuses it as already done."""
+    try:
+        response.raise_for_status()
+    except HTTPError as error:
+        if _has_error_code(error, 400, code, attr):
+            return False
+        raise
+    return True
 
 
 def _is_upload_already_processed(error: HTTPError) -> bool:
@@ -185,6 +205,11 @@ def uses_user_identity() -> bool:
         DriveAuthMode.USER_TOKEN,
         DriveAuthMode.USER_EXCHANGED_TOKEN,
     )
+
+
+class DriveFolderDeleted(RuntimeError):
+    """The Drive folder of the migration a run resumes was deleted or trashed:
+    nothing is left to resume."""
 
 
 class DriveTokenExpired(DestinationTokenExpired, RuntimeError):
@@ -325,13 +350,15 @@ class DriveBackend:
                 f"upload (upload_state={existing_item.get('upload_state')!r}); "
                 "can't safely replace it with a fresh create."
             )
-        self._delete_item(existing_item["id"])
+        self.delete_item(existing_item["id"])
         return self._create_item(url, payload)
 
-    def _delete_item(self, item_id: str) -> None:
-        """DELETE /items/{id}/ (soft delete)."""
+    def delete_item(self, item_id: str) -> None:
+        """DELETE /items/{id}/ (soft delete). An item already gone is fine."""
         url = f"{self.api_root_url}/items/{item_id}/"
         response = self.session.delete(url, auth=self._auth, timeout=30, retry=True)
+        if response.status_code == 404:
+            return
         response.raise_for_status()
 
     # Its attempts, and the existence checks between them, are one creation
@@ -555,9 +582,10 @@ class DriveBackend:
             None,
         )
 
-    def share_with_user(self, item_id: str, user_id: str) -> None:
-        """Grant owner access. Retried on 5xx: worst case is a duplicate grant,
-        cheaper than the user silently ending up with no access."""
+    def share_with_user(self, item_id: str, user_id: str) -> bool:
+        """Grant owner access; False if the user already owns it. Retried on 5xx:
+        worst case is a duplicate grant, cheaper than the user silently ending up
+        with no access."""
         response = self.session.post(
             f"{self.api_root_url}/items/{item_id}/accesses/",
             json={"user_id": user_id, "role": "owner"},
@@ -565,11 +593,11 @@ class DriveBackend:
             timeout=30,
             retry=True,
         )
-        response.raise_for_status()
+        return _raise_unless_already_shared(response, _ROLE_NOT_HIGHER, attr="role")
 
-    def invite_by_email(self, item_id: str, email: str) -> None:
-        """Invite as owner. Retried on 5xx: worst case is a duplicate email,
-        cheaper than the user never being invited."""
+    def invite_by_email(self, item_id: str, email: str) -> bool:
+        """Invite as owner; False if already invited. Retried on 5xx: worst case
+        is a duplicate email, cheaper than the user never being invited."""
         response = self.session.post(
             f"{self.api_root_url}/items/{item_id}/invitations/",
             json={"email": email, "role": "owner"},
@@ -577,7 +605,7 @@ class DriveBackend:
             timeout=30,
             retry=True,
         )
-        response.raise_for_status()
+        return _raise_unless_already_shared(response, _INVITATION_EXISTS)
 
 
 class DriveServiceAccountBackend(DriveBackend):

@@ -285,7 +285,7 @@ def test_service_account_create_file_item(settings):
 
 
 def test_service_account_delete_item(settings):
-    """_delete_item() sends DELETE to /external_api/v1.0/items/{id}/."""
+    """delete_item() sends DELETE to /external_api/v1.0/items/{id}/."""
     settings.DRIVE_API_BASE_URL = "https://drive.example.com"
 
     backend = DriveServiceAccountBackend()
@@ -294,7 +294,7 @@ def test_service_account_delete_item(settings):
 
     with patch_drive_http() as mock_requests:
         mock_requests.delete.return_value.raise_for_status = MagicMock()
-        backend._delete_item("item-uuid")  # pylint: disable=protected-access
+        backend.delete_item("item-uuid")
 
     mock_requests.delete.assert_called_once_with(
         "https://drive.example.com/external_api/v1.0/items/item-uuid/",

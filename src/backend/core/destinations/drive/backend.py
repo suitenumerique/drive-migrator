@@ -21,6 +21,7 @@ from core.backends.destination import (
 )
 from core.destinations.drive.drive_backend import (
     DriveBackend,
+    DriveFolderDeleted,
     DriveServiceAccountBackend,
     FileRejection,
     get_file_rejection,
@@ -53,7 +54,7 @@ _REJECTION_REASONS = {
 
 
 @dataclass
-class _UploadLog:
+class _UploadLog:  # pylint: disable=too-many-instance-attributes
     """What the last export() of a workspace sent to Drive."""
 
     workspace_id: str
@@ -64,8 +65,20 @@ class _UploadLog:
     items: dict[str, str] = field(default_factory=dict)
     # Local path of each downloaded file and created folder -> its source id.
     source_ids: dict[str, str] = field(default_factory=dict)
+    # Key (see key()) -> Drive id of the folders the resumed runs created.
+    folders: dict[str, str] = field(default_factory=dict)
+    # Drive ids of the files the resumed runs migrated: not extra on Drive.
+    resumed_file_ids: set[str] = field(default_factory=set)
+    # Key -> Drive ids of the files the resumed runs left unfinished.
+    unfinished: dict[str, list[str]] = field(default_factory=dict)
     # Files refused on upload.
     rejected: list[RejectedFile] = field(default_factory=list)
+
+    def key(self, relative_path: str) -> str:
+        """What finds an item again across runs: its source id, stable when
+        its local path changes (renamed at the source, or made unique), else
+        its path."""
+        return self.source_ids.get(relative_path) or relative_path
 
 
 class DriveDestinationBackend(AbstractDestinationBackend):
@@ -132,16 +145,21 @@ class DriveDestinationBackend(AbstractDestinationBackend):
             run_id=run.id,
             source_ids=source_ids or {},
         )
+        csv_sent = self._read_resumed_items(run)
 
-        root = backend.create_folder(workspace.title)
-        root_id = root["id"]
+        root_id = self._resumed_root_id(run, backend)
+        if root_id is None:
+            root_id = backend.create_folder(workspace.title)["id"]
+            logger.info("drive_root_folder_created", drive_folder_id=root_id)
         self._upload_log.root_id = root_id
         run.destination_metadata["workspace_id"] = root_id
         # Saved at once: a failed run must know whether it left a folder on Drive.
         run.save(update_fields=["destination_metadata", "updated_at"])
-        logger.info("drive_root_folder_created", drive_folder_id=root_id)
 
-        csv_path = self._write_users_csv(workspace, local_folder_path)
+        # Sent again, Drive would keep both under different names.
+        csv_path = (
+            None if csv_sent else self._write_users_csv(workspace, local_folder_path)
+        )
         try:
             self._upload_tree(backend, local_folder_path, root_id)
         finally:
@@ -179,6 +197,63 @@ class DriveDestinationBackend(AbstractDestinationBackend):
 
         run.finish(MigrationRun.Status.SUCCESS)
 
+    def _read_resumed_items(self, run) -> bool:
+        """Read into the upload log what the runs run resumes left on Drive.
+
+        Whether they sent the members CSV.
+        """
+        # The files resumed are not downloaded again: only their folders are.
+        resumed = list(
+            MigratedItem.objects.filter(run__in=run.resumed_runs()).values_list(
+                "path", "kind", "item_id", "source_id", "status"
+            )
+        )
+        for path, kind, item_id, source_id, status in resumed:
+            key = source_id or path
+            if kind == MigratedItem.Kind.FOLDER:
+                self._upload_log.folders[key] = item_id
+            elif status == MigratedItem.Status.MIGRATED:
+                self._upload_log.resumed_file_ids.add(item_id)
+            else:
+                self._upload_log.unfinished.setdefault(key, []).append(item_id)
+
+        return any(
+            path == MEMBERS_CSV_FILENAME and status == MigratedItem.Status.MIGRATED
+            for path, _, _, _, status in resumed
+        )
+
+    @staticmethod
+    def _resumed_root_id(run, backend) -> str | None:
+        """The root folder the runs run resumes left on Drive, None without one.
+
+        Raises when it was deleted since: the user must start over.
+        """
+        root_id = next(
+            (
+                resumed.destination_metadata["workspace_id"]
+                for resumed in run.resumed_runs()
+                if resumed.destination_metadata.get("workspace_id")
+            ),
+            None,
+        )
+        if root_id is None:
+            return None
+        DriveDestinationBackend._check_resumed_folder(backend, root_id)
+        logger.info("drive_root_folder_resumed", drive_folder_id=root_id)
+        return root_id
+
+    @staticmethod
+    def _check_resumed_folder(backend, folder_id: str) -> None:
+        """Raise when a folder the resumed runs created was deleted since: the
+        files they migrated into it are gone, the user must start over."""
+        folder = backend.get_item(folder_id)
+        # Drive still serves a folder in its trash, and accepts items in it.
+        if folder is None or folder.get("deleted_at"):
+            logger.error("drive_resumed_folder_missing", drive_folder_id=folder_id)
+            raise DriveFolderDeleted(
+                f"The Drive folder {folder_id} of the resumed migration was deleted"
+            )
+
     def _write_users_csv(self, workspace, local_folder_path: str) -> str | None:
         """Write one email per line, with no header, so Drive can parse the file."""
         if not workspace.members:
@@ -213,9 +288,14 @@ class DriveDestinationBackend(AbstractDestinationBackend):
     def _share_with_email(self, backend, item_id: str, email: str) -> None:
         drive_user = backend.find_user_by_email(email)
         if drive_user:
-            backend.share_with_user(item_id, drive_user["id"])
+            shared = backend.share_with_user(item_id, drive_user["id"])
         else:
-            backend.invite_by_email(item_id, email)
+            shared = backend.invite_by_email(item_id, email)
+        if not shared:
+            # A resumed run that failed after sharing already did it.
+            logger.info(
+                "drive_already_shared", item_id=item_id, by_access=bool(drive_user)
+            )
 
     def _upload_tree(
         self, backend, local_path: str, drive_parent_id: str, relative_dir: str = ""
@@ -224,20 +304,24 @@ class DriveDestinationBackend(AbstractDestinationBackend):
         for entry in sorted(os.scandir(local_path), key=lambda e: e.name):
             relative_path = os.path.join(relative_dir, entry.name)
             if entry.is_dir():
-                folder = backend.create_subfolder(entry.name, parent_id=drive_parent_id)
-                self._track(
-                    relative_path,
-                    MigratedItem.Kind.FOLDER,
-                    folder["id"],
-                    MigratedItem.Status.MIGRATED,
+                folder_id = self._subfolder(
+                    backend, entry.name, relative_path, drive_parent_id
                 )
-                self._upload_tree(backend, entry.path, folder["id"], relative_path)
+                self._upload_tree(backend, entry.path, folder_id, relative_path)
             elif entry.is_file():
+                # Left on Drive by a resumed run, its upload unconfirmed: sent
+                # again beside it, Drive would keep both, renaming the copy a_01.
+                for unfinished_id in self._upload_log.unfinished.pop(
+                    self._upload_log.key(relative_path), []
+                ):
+                    backend.delete_item(unfinished_id)
+                    logger.info("drive_unfinished_item_deleted", item_id=unfinished_id)
                 # Logged before the request so a failed creation can still be
                 # looked up on Drive by the integrity check.
                 item_id = str(uuid.uuid4())
                 self._upload_log.items[relative_path] = item_id
-                # Saved before the request too: a resumption sends it again.
+                # Saved before the request too: a resumption deletes it, then
+                # sends it again under a new id.
                 self._track(relative_path, MigratedItem.Kind.FILE, item_id)
                 size = entry.stat().st_size
                 # On a failure, the last of these Sentry breadcrumbs names the file.
@@ -279,6 +363,24 @@ class DriveDestinationBackend(AbstractDestinationBackend):
                     item["id"],
                     MigratedItem.Status.MIGRATED,
                 )
+
+    def _subfolder(
+        self, backend, name: str, relative_path: str, drive_parent_id: str
+    ) -> str:
+        """The Drive id of the folder at relative_path: the one the resumed
+        runs created, else a new one."""
+        folder_id = self._upload_log.folders.get(self._upload_log.key(relative_path))
+        if folder_id is not None:
+            self._check_resumed_folder(backend, folder_id)
+            return folder_id
+        folder_id = backend.create_subfolder(name, parent_id=drive_parent_id)["id"]
+        self._track(
+            relative_path,
+            MigratedItem.Kind.FOLDER,
+            folder_id,
+            MigratedItem.Status.MIGRATED,
+        )
+        return folder_id
 
     def _track(
         self,
@@ -380,7 +482,8 @@ class DriveDestinationBackend(AbstractDestinationBackend):
                     "size": item.get("size"),
                 }
             )
-            for item in drive_files.values()
+            for item_id, item in drive_files.items()
+            if item_id not in log.resumed_file_ids
         ]
         return {"files": files, "extra": extra}
 

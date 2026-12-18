@@ -8,6 +8,7 @@ from django.utils import timezone
 import pytest
 from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import HTTPError, Timeout
+from structlog.testing import capture_logs
 
 from core import factories
 from core.backends.destination import (
@@ -252,6 +253,28 @@ def test_service_account_mode_invites_unknown_workspace_members(
     DriveDestinationBackend().export(workspace, str(tmp_path))
 
     mock_backend.invite_by_email.assert_called_with("root-uuid", "jean@example.com")
+
+
+@patch("core.destinations.drive.backend.DriveServiceAccountBackend")
+def test_members_already_shared_with_are_skipped(mock_cls, tmp_path, settings):
+    """A resumed run shares again what its failed run already shared: Drive
+    refuses it, and the export goes on to the next member and to the end."""
+    settings.DRIVE_AUTH_MODE = "service_account"
+    mock_backend = mock_cls.return_value
+    mock_backend.create_folder.return_value = {"id": "root-uuid"}
+    mock_backend.find_user_by_email.return_value = None
+    mock_backend.invite_by_email.return_value = False
+    workspace = _make_run(
+        members=[{"email": "jean@example.com"}, {"email": "anne@example.com"}]
+    )
+
+    with capture_logs() as logs:
+        DriveDestinationBackend().export(workspace, str(tmp_path))
+
+    mock_backend.invite_by_email.assert_any_call("root-uuid", "jean@example.com")
+    mock_backend.invite_by_email.assert_any_call("root-uuid", "anne@example.com")
+    assert [log["event"] for log in logs].count("drive_already_shared") == 2
+    workspace.finish.assert_called_once_with(MigrationRun.Status.SUCCESS)
 
 
 @patch("core.destinations.drive.backend.DriveServiceAccountBackend")
