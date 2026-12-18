@@ -8,6 +8,7 @@ import {
   MIGRATION_TARGET_STORAGE_KEY,
   getConnectPath,
   isMigrationTarget,
+  takeResanaReturnPath,
 } from '@/core/migrationTarget';
 
 import './page.scss';
@@ -23,6 +24,13 @@ function ConnectResanaContent() {
   const searchParams = useSearchParams();
 
   useEffect(() => {
+    // A login started outside the migration flow (the admin page) goes back
+    // where it started, not through /connect.
+    const returnPath = takeResanaReturnPath();
+    if (returnPath) {
+      router.replace(returnPath);
+      return;
+    }
     const storedTarget = sessionStorage.getItem(MIGRATION_TARGET_STORAGE_KEY);
     const target = isMigrationTarget(storedTarget) ? storedTarget : null;
     if (!target) {

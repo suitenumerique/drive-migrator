@@ -202,7 +202,7 @@ def test_resana_source_token_refused_raises_resana_token_required():
     view = _make_view()
     data = _workspace_data(workspace, "drive")
 
-    with patch("core.api.views.workspaces_process.ResanaTokenManager") as mock_tm:
+    with patch("core.api.source_token.ResanaTokenManager") as mock_tm:
         mock_tm.return_value.ensure_offline_token.side_effect = ResanaTokenExpired()
 
         with pytest.raises(APIException) as exc_info:
@@ -217,7 +217,7 @@ def test_resana_source_token_unreachable_raises_source_unavailable():
     user = factories.UserFactory()
     workspace = factories.WorkspaceFactory(source_type="resana")
 
-    with patch("core.api.views.workspaces_process.ResanaTokenManager") as mock_tm:
+    with patch("core.api.source_token.ResanaTokenManager") as mock_tm:
         mock_tm.return_value.ensure_offline_token.side_effect = (
             requests.ConnectionError()
         )
@@ -239,7 +239,7 @@ def test_resana_source_token_valid_does_not_raise():
     view = _make_view()
     data = _workspace_data(workspace, "drive")
 
-    with patch("core.api.views.workspaces_process.ResanaTokenManager") as mock_tm:
+    with patch("core.api.source_token.ResanaTokenManager") as mock_tm:
         view.validation(user, data, [workspace])  # must not raise
 
     mock_tm.assert_called_once_with(user)
@@ -256,7 +256,7 @@ def test_refused_resana_session_creates_no_task():
     client.force_login(user)
 
     with (
-        patch("core.api.views.workspaces_process.ResanaTokenManager") as mock_tm,
+        patch("core.api.source_token.ResanaTokenManager") as mock_tm,
         patch("core.api.views.workspaces_process.export") as mock_export,
     ):
         mock_tm.return_value.ensure_offline_token.side_effect = ResanaTokenExpired()
@@ -398,7 +398,7 @@ def test_non_resana_source_skips_token_check():
     view = _make_view()
     data = _workspace_data(workspace, "drive")
 
-    with patch("core.api.views.workspaces_process.ResanaTokenManager") as mock_tm:
+    with patch("core.api.source_token.ResanaTokenManager") as mock_tm:
         with patch("core.api.views.workspaces_process.DriveUserTokenBackend"):
             view.validation(user, data, [workspace])
 
@@ -422,7 +422,7 @@ def test_validation_logs_token_status_before_failing_check():
     with (
         patch("core.api.views.workspaces_process.log_token_status") as mock_log,
         patch("core.api.views.workspaces_process.DriveUserTokenBackend"),
-        patch("core.api.views.workspaces_process.ResanaTokenManager") as mock_tm,
+        patch("core.api.source_token.ResanaTokenManager") as mock_tm,
     ):
         mock_tm.return_value.ensure_offline_token.side_effect = ResanaTokenExpired()
 

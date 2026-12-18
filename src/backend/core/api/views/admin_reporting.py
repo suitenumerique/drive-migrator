@@ -2,6 +2,7 @@
 
 from django.conf import settings
 
+import structlog
 from celery import states
 from django_celery_results.models import TaskResult
 from requests.exceptions import RequestException
@@ -27,6 +28,7 @@ from core.api.admin_serializers import (
     AdminWorkspaceSerializer,
 )
 from core.api.permissions import AdminReportingEnabled
+from core.api.source_token import ensure_resana_source_token
 from core.backends.organization_sync import (
     claim_organization_sync,
     release_organization_sync,
@@ -42,6 +44,8 @@ from core.sources.resana.token_manager import ResanaTokenExpired
 # The portal can refuse with HTTP 200 and an error object: that is a source
 # failure for the admin too, not a server error.
 _SOURCE_ERRORS = (RequestException, ResanaPortalError)
+
+logger = structlog.get_logger(__name__)
 
 
 class AdminWorkspacePagination(PageNumberPagination):
@@ -172,7 +176,17 @@ class AdminOrganizationSynchronizeAPIView(APIView):
     def post(self, request, source_id):
         """Queue a workspace sync for one administered organization."""
         organization = require_organization(request.user, source_id)
+        # Refused now rather than minutes later as a generic task failure.
+        if SourceManager().get_backend().source_type == "resana":
+            ensure_resana_source_token(request.user)
         task_id, created = claim_organization_sync(organization.source_id)
+        logger.info(
+            "admin_organization_sync_requested",
+            organization_id=organization.source_id,
+            user_id=str(request.user.id),
+            task_id=task_id,
+            queued=created,
+        )
         if created:
             try:
                 sync_organization_workspaces.apply_async(
