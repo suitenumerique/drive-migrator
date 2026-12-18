@@ -1,9 +1,10 @@
 """Workspaces viewsets"""
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.db.models import JSONField, OuterRef, Subquery
 from django.db.models.functions import Lower
 from django.forms.fields import UUIDField
+from django.utils import timezone
 
 import structlog
 from django_filters.rest_framework import DjangoFilterBackend, FilterSet
@@ -109,6 +110,37 @@ class WorkspacesViewset(viewsets.ReadOnlyModelViewSet):  # pylint: disable=too-m
             workspace_id=str(workspace.id),
         )
         posthog_capture("migration_resumed", user, run=run)
+        return Response()
+
+    @action(detail=True, methods=["post"])
+    def restart(self, request, *args, **kwargs):
+        """Start the failed Drive migration of the workspace over, from scratch:
+        it neither reuses its Drive folder nor skips the files it migrated."""
+        user = request.user
+        workspace, failed = self._failed_run_to_relaunch(user)
+        given_up = [failed, *failed.resumed_runs()]
+        try:
+            with transaction.atomic():
+                # Cleared, kept as history: nothing is resumed from them.
+                MigrationRun.objects.filter(
+                    id__in=[run.id for run in given_up],
+                    status=MigrationRun.Status.FAILURE,
+                ).update(status=MigrationRun.Status.CLEARED, updated_at=timezone.now())
+                # Forced: the workspace may have been migrated before this failure.
+                run = start_migration_run(
+                    workspace, failed.destination, user, force=True
+                )
+        except (DjangoValidationError, IntegrityError) as exc:
+            # Another launch of the same workspace won the race: nothing cleared.
+            raise APIException("WorkspaceAlreadyExporting") from exc
+        push_workspace_task(run)
+        logger.info(
+            "migration_run_restarted",
+            migration_run_id=str(run.id),
+            cleared_run_ids=[str(given.id) for given in given_up],
+            workspace_id=str(workspace.id),
+        )
+        posthog_capture("migration_restarted", user, run=run)
         return Response()
 
     def _failed_run_to_relaunch(self, user):
