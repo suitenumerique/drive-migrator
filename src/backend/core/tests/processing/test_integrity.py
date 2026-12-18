@@ -107,11 +107,14 @@ def test_snapshot_lists_every_source_file_with_its_original_path():
 # ---------------------------------------------------------------------------
 
 
-def _creator(written_files=None, failed_files=None, not_written_ids=None):
+def _creator(
+    written_files=None, failed_files=None, not_written_ids=None, migrated_ids=None
+):
     return SimpleNamespace(
         written_files=written_files or {},
         failed_files=failed_files or [],
         not_written_ids=not_written_ids or set(),
+        migrated_ids=migrated_ids or set(),
     )
 
 
@@ -236,6 +239,15 @@ def test_report_file_never_downloaded_is_not_attempted(tmp_path):
 
     assert report["files"] == [
         {"source_id": "f1", "source_path": "a.txt", "stage": "not_attempted"}
+    ]
+
+
+def test_report_file_migrated_by_a_resumed_run_is_ok(tmp_path):
+    """Not downloaded again: a resumed run already migrated it."""
+    report = _build(tmp_path, [SOURCE_A], _creator(migrated_ids={"f1"}))
+
+    assert report["files"] == [
+        {"source_id": "f1", "source_path": "a.txt", "stage": "ok"}
     ]
 
 

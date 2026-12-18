@@ -38,6 +38,9 @@ class FolderCreator:  # pylint: disable=too-many-instance-attributes
         self.written_folders = {}
         # Source file ids whose download returned without error but left no file.
         self.not_written_ids = set()
+        # Source file ids not downloaded: a resumed run already migrated them.
+        self.migrated_ids = set()
+        self._resumed_ids = frozenset()
         self.workspace = None
 
     def __get_files_count(self, folder: SourceFolder):
@@ -51,8 +54,10 @@ class FolderCreator:  # pylint: disable=too-many-instance-attributes
         workspace: Workspace,
         folder: SourceFolder,
         source_backend: AbstractSourceBackend,
+        resumed_ids: frozenset = frozenset(),
     ) -> str:
         self.workspace = workspace
+        self._resumed_ids = resumed_ids
         self.files_count = self.__get_files_count(folder)
         self.delete_folder(workspace)
 
@@ -107,6 +112,18 @@ class FolderCreator:  # pylint: disable=too-many-instance-attributes
     ):
         for file in folder.files:
             self.files_current += 1
+            # shortcut: skipped by its source id alone. The source is unlocked
+            # between the failure and the resumption (finalize_export), so a
+            # file modified meanwhile keeps its old version on the destination:
+            # compare its modification date or size if resumptions come late.
+            if file.id in self._resumed_ids:
+                self.migrated_ids.add(file.id)
+                logger.info(
+                    "Skipping file %s/%s, already migrated",
+                    self.files_current,
+                    self.files_count,
+                )
+                continue
             logger.info(
                 "Downloading file %s/%s ...", self.files_current, self.files_count
             )

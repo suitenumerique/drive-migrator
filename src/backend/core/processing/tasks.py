@@ -318,7 +318,16 @@ def _export_workspace(run, folder, source_backend, integrity_tracker):
     creator = FolderCreator()
     integrity_tracker.set_retrieval(creator, creator.get_workspace_path(workspace))
     try:
-        local_path = creator.create_folder(workspace, folder, source_backend)
+        local_path = creator.create_folder(
+            workspace,
+            folder,
+            source_backend,
+            resumed_ids=frozenset(
+                run.resumed_items()
+                .exclude(source_id="")
+                .values_list("source_id", flat=True)
+            ),
+        )
     finally:
         # Also when an expired source token stopped the downloads midway.
         if creator.failed_files:
@@ -330,9 +339,10 @@ def _export_workspace(run, folder, source_backend, integrity_tracker):
                 creator.failed_files,
             )
 
-    if creator.files_count and creator.files_success == 0:
+    to_download = creator.files_count - len(creator.migrated_ids)
+    if to_download and creator.files_success == 0:
         raise RuntimeError(
-            f"All {creator.files_count} file(s) failed to download for "
+            f"All {to_download} file(s) failed to download for "
             f"workspace {workspace.id}"
         )
 

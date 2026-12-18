@@ -672,3 +672,24 @@ def test_create_folder_flags_download_that_wrote_no_file(tmp_path, settings):
             "error": "Download reported success but wrote no file",
         }
     ]
+
+
+def test_create_folder_skips_the_files_a_resumed_run_migrated(tmp_path, settings):
+    """A migrated file is not downloaded again, nor reported as failed."""
+    settings.APP_WORK_DIR = str(tmp_path)
+    migrated = SourceFile(id="f1", name="a", extension=".txt", download_url="u1")
+    other = SourceFile(id="f2", name="a", extension=".txt", download_url="u2")
+    folder = SourceFolder(
+        name="root", children=[SourceFolder(name="docs", files=[migrated, other])]
+    )
+    backend = _make_backend()
+
+    creator = FolderCreator()
+    creator.create_folder(
+        _make_workspace(), folder, backend, resumed_ids=frozenset({"f1", "gone"})
+    )
+
+    assert [c.args[0] for c in backend.download_file.call_args_list] == [other]
+    assert creator.migrated_ids == {"f1"}
+    assert creator.written_files == {"f2": os.path.join("docs", "a.txt")}
+    assert not creator.failed_files

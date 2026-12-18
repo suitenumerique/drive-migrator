@@ -217,7 +217,7 @@ def test_export_builds_local_folder(workspace, run):
     folder_tree = SourceFolder(name="root")
     source_backend, creator, _ = _run_export(run, source_folder=folder_tree)
     creator.create_folder.assert_called_once_with(
-        workspace, folder_tree, source_backend
+        workspace, folder_tree, source_backend, resumed_ids=frozenset()
     )
 
 
@@ -947,6 +947,23 @@ def test_export_logs_token_status_only_for_used_services(workspace, user, run):
         drive=False,
         run=run,
     )
+
+
+def test_export_goes_on_when_every_file_was_migrated_by_a_resumed_run(
+    run, mock_tracker_cls
+):
+    """A resumption with nothing left to download still exports."""
+    dest_drive = _destination("drive")
+
+    def all_files_migrated(creator):
+        creator.files_count = 2
+        creator.files_success = 0
+        creator.migrated_ids = {"f1", "f2"}
+
+    _run_export_with_tracker(run, dest_drive, all_files_migrated)
+
+    dest_drive.export.assert_called_once()
+    mock_tracker_cls.return_value.save.assert_called_once_with(ANY, run_failed=False)
 
 
 def test_export_passes_the_source_id_of_each_downloaded_item(run, mock_tracker_cls):  # pylint: disable=unused-argument

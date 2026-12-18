@@ -105,7 +105,7 @@ class IntegrityTracker:
 
     # Stand-in for a FolderCreator when the run failed before downloading.
     _NO_RETRIEVAL = SimpleNamespace(
-        written_files={}, failed_files=[], not_written_ids=set()
+        written_files={}, failed_files=[], not_written_ids=set(), migrated_ids=set()
     )
 
     def __init__(self, workspace: Workspace, source_folder: SourceFolder):
@@ -337,6 +337,11 @@ def _retrieval_row(
 
     if source_id not in kept_source_ids:
         return {**row, "stage": Stage.TRUNCATED}
+
+    # shortcut: a file a resumed run migrated counts as OK without checking
+    # Drive again; check its item there if resumptions report missing files.
+    if source_id in creator.migrated_ids:
+        return {**row, "stage": Stage.OK}
 
     if source_id in failed_by_id:
         failed = failed_by_id[source_id]
