@@ -100,14 +100,22 @@ class MailsManager:
         ]
 
     def send_fail_mail(
-        self, user, run: MigrationRun, source_token_expired: bool = False
+        self,
+        user,
+        run: MigrationRun,
+        source_token_expired: bool = False,
+        drive_folder_deleted: bool = False,
     ):
         title = _(f"Migration ou export l'espace {run.workspace.title} échoué")
         self.send_migration_mail(
             user,
             run,
             "fail",
-            {"title": title, "source_token_expired": source_token_expired},
+            {
+                "title": title,
+                "source_token_expired": source_token_expired,
+                "drive_folder_deleted": drive_folder_deleted,
+            },
         )
 
     def send_token_error_mail(self, user, run: MigrationRun, service_label: str):

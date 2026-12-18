@@ -12,7 +12,7 @@ from core.api.views.workspaces_process import WorkspacesProcessAPIView
 from core.backends.destination import DestinationRegistry
 from core.backends.source import SourceManager
 from core.destinations.drive.backend import DriveDestinationBackend
-from core.destinations.drive.drive_backend import DriveTokenExpired
+from core.destinations.drive.drive_backend import DriveFolderDeleted, DriveTokenExpired
 from core.models import MigrationRun, Workspace
 from core.processing import tasks
 from core.processing.tasks import (
@@ -240,3 +240,22 @@ def test_root_folder_id_is_saved_before_the_upload(monkeypatch, tmp_path, settin
     run.save.assert_called_once_with(
         update_fields=["destination_metadata", "updated_at"]
     )
+
+
+def test_deleted_drive_folder_clears_the_resumed_runs(extra_task, mailoutbox):
+    """Nothing is left to resume: the runs are cleared so the workspace can be
+    migrated anew, and the fail mail says why."""
+    run = extra_task.migration_run
+    first = factories.MigrationRunFactory(
+        workspace=run.workspace, user=run.user, status=MigrationRun.Status.FAILURE
+    )
+    run.resumed_from = first
+    run.save()
+
+    _fail(extra_task, DriveFolderDeleted())
+
+    first.refresh_from_db()
+    assert {run.status, first.status} == {MigrationRun.Status.CLEARED}
+    assert run.workspace.current_migration_run() is None
+    for body in (mailoutbox[0].body, mailoutbox[0].alternatives[0][0]):
+        assert "ne peut pas reprendre" in body

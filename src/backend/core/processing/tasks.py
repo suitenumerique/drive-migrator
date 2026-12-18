@@ -20,7 +20,7 @@ from core.backends.source import (
     SourceTokenExpired,
     truncate_folder_files,
 )
-from core.destinations.drive.drive_backend import DriveTokenExpired
+from core.destinations.drive.drive_backend import DriveFolderDeleted, DriveTokenExpired
 from core.mails_manager import MailsManager
 from core.models import ExtraTaskInfo, MigrationRun, User, Workspace
 from core.processing.folder_creator import FolderCreator
@@ -447,9 +447,16 @@ def task_failure(sender=None, **kwargs):
     )
 
     run.refresh_from_db()
+    folder_deleted = isinstance(exception, DriveFolderDeleted)
     if reason is None:
         saved = run.finish(MigrationRun.Status.FAILURE)
         if saved:
+            if folder_deleted:
+                # Nothing left to resume: cleared, the workspace can be migrated
+                # anew.
+                for failed in [run, *run.resumed_runs()]:
+                    failed.clear()
+                logger.info("migration_runs_cleared_drive_folder_deleted")
             capture_migration_finished(extra_task, run, "failure")
         cleanup_workspace_dir(workspace)
     else:
@@ -474,6 +481,7 @@ def task_failure(sender=None, **kwargs):
             extra_task.user,
             run,
             source_token_expired=isinstance(exception, SourceTokenExpired),
+            drive_folder_deleted=folder_deleted,
         )
         return
     if reason == FailureReason.DRIVE_TOKEN_ERROR:

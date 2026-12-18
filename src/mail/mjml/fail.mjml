@@ -17,6 +17,9 @@
           <mj-raw>{% if source_token_expired %}</mj-raw>
           <mj-text>{% blocktrans %}Votre connexion à {{source_label}} a expiré avant la fin de la migration. Reconnectez-vous à {{source_label}} depuis l'outil de migration, puis relancez la migration de cet espace.{% endblocktrans %}</mj-text>
           <mj-raw>{% endif %}</mj-raw>
+          <mj-raw>{% if drive_folder_deleted %}</mj-raw>
+          <mj-text>{% blocktrans %}Le dossier de cet espace, ou l'un de ses sous-dossiers, a été supprimé de Fichiers depuis l'échec de sa migration : elle ne peut pas reprendre. Relancez la migration de cet espace depuis l'outil de migration pour la recommencer depuis le début.{% endblocktrans %}</mj-text>
+          <mj-raw>{% endif %}</mj-raw>
           <mj-include path="./partial/failed_files.mjml" />
 
           <mj-include path="./partial/support.mjml" />

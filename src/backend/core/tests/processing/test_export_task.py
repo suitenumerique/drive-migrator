@@ -788,7 +788,10 @@ def test_task_failure_handler_sends_fail_mail(run, exception, source_token_expir
         task_failure_handler(sender=sender, exception=exception)
 
     mock_mails_cls.return_value.send_fail_mail.assert_called_once_with(
-        extra_task.user, run, source_token_expired=source_token_expired
+        extra_task.user,
+        run,
+        source_token_expired=source_token_expired,
+        drive_folder_deleted=False,
     )
 
 
