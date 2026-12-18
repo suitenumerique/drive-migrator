@@ -8,29 +8,31 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [v0.19.0] - 2026-12-18
+
 ### Added
 
-- ✨(backend) add the Token and MigrationRun models
-- ✨(backend) read the migration runs of a workspace #368
-- ✨(backend) show the migration runs in the admin #369
-- ✨(backend) read the migration runs in the workspace API #371
-- ✨(backend) read the migration runs in the workspace admin #372
-- ✨(backend) restore a workspace from the admin to migrate it anew
-- ✨(backend) resume a failed Drive migration where it stopped
-- 🚩(backend) put resuming a failed migration behind a feature flag
-- ✨(backend) restart a failed Drive migration from scratch
-- ✨(frontend) resume or restart a failed Drive migration from its card
+- backend: add the Token and MigrationRun models
+- backend: read the migration runs of a workspace #368
+- backend: show the migration runs in the admin #369
+- backend: read the migration runs in the workspace API #371
+- backend: read the migration runs in the workspace admin #372
+- backend: restore a workspace from the admin to migrate it anew
+- backend: resume a failed Drive migration where it stopped
+- backend: put resuming a failed migration behind a feature flag
+- backend: restart a failed Drive migration from scratch
+- frontend: resume or restart a failed Drive migration from its card
 
 ### Changed
 
-- ♻️(backend) migrate workspaces through their migration runs #370
+- backend: migrate workspaces through their migration runs #370
 
 ### Fixed
 
-- 🐛(backend) read the migration runs in the organization reporting #373
-- 🐛(backend) export only a migration run still pending #374
-- 🐛(backend) keep a run cleared while its export ran #375
-- 🐛(backend) answer 404 for the archive of a workspace without one #375
+- backend: read the migration runs in the organization reporting #373
+- backend: export only a migration run still pending #374
+- backend: keep a run cleared while its export ran #375
+- backend: answer 404 for the archive of a workspace without one #375
 
 ## [v0.18.0] - 2026-12-16
 
@@ -332,7 +334,8 @@ and this project adheres to
 
 - delete unused var in Makefile
 
-[unreleased]: https://github.com/suitenumerique/drive-migrator/compare/v0.18.0...main
+[unreleased]: https://github.com/suitenumerique/drive-migrator/compare/v0.19.0...main
+[v0.19.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.19.0
 [v0.18.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.18.0
 [v0.17.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.17.0
 [v0.16.1]: https://github.com/suitenumerique/drive-migrator/releases/v0.16.1
