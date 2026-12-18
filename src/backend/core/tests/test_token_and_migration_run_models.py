@@ -13,6 +13,7 @@ from django_celery_results.models import TaskResult
 from core import factories
 from core.models import (
     ExtraTaskInfo,
+    MigratedItem,
     MigrationRun,
     Token,
     User,
@@ -602,3 +603,76 @@ def test_prefetched_runs_come_with_their_relations(django_assert_num_queries):
     with django_assert_num_queries(0):
         assert workspace.current_migration_run().user.email
         assert workspace.latest_migration_run("drive") is not None
+
+
+def test_a_run_migrates_a_path_once():
+    """A path is tracked once per run: the next run tracks it again."""
+    run = factories.MigrationRunFactory(status=MigrationRun.Status.FAILURE)
+    MigratedItem.objects.create(
+        run=run, path="a/b.txt", kind=MigratedItem.Kind.FILE, item_id="1"
+    )
+
+    with pytest.raises(ValidationError):
+        MigratedItem.objects.create(
+            run=run, path="a/b.txt", kind=MigratedItem.Kind.FILE, item_id="2"
+        )
+
+    resumption = factories.MigrationRunFactory(
+        workspace=run.workspace, resumed_from=run
+    )
+    MigratedItem.objects.create(
+        run=resumption, path="a/b.txt", kind=MigratedItem.Kind.FILE, item_id="1"
+    )
+
+
+def test_a_run_resumes_a_failed_run_of_its_workspace_and_destination():
+    """Resuming another workspace's run, or a run not failed, is refused."""
+    failed = factories.MigrationRunFactory(status=MigrationRun.Status.FAILURE)
+
+    with pytest.raises(ValidationError, match="its workspace and destination"):
+        factories.MigrationRunFactory(resumed_from=failed)
+    with pytest.raises(ValidationError, match="its workspace and destination"):
+        factories.MigrationRunFactory(
+            workspace=failed.workspace, destination="archive", resumed_from=failed
+        )
+
+    succeeded = factories.MigrationRunFactory(status=MigrationRun.Status.SUCCESS)
+    with pytest.raises(ValidationError, match="Only a failed run"):
+        factories.MigrationRunFactory(
+            workspace=succeeded.workspace, resumed_from=succeeded
+        )
+
+    resumption = factories.MigrationRunFactory(
+        workspace=failed.workspace, resumed_from=failed
+    )
+    # The resumed run cleared afterwards does not block the resumption.
+    failed.clear()
+    resumption.set_status(MigrationRun.Status.PROCESSING)
+
+
+def test_a_run_resumes_the_items_migrated_along_its_resumed_runs():
+    """The items of every run resumed, not of the run itself, MIGRATED only."""
+    first = factories.MigrationRunFactory(status=MigrationRun.Status.FAILURE)
+    second = factories.MigrationRunFactory(
+        workspace=first.workspace, resumed_from=first
+    )
+    second.set_status(MigrationRun.Status.FAILURE)
+    third = factories.MigrationRunFactory(
+        workspace=first.workspace, resumed_from=second
+    )
+    for run, path, status in [
+        (first, "a.txt", MigratedItem.Status.MIGRATED),
+        (first, "b.txt", MigratedItem.Status.CREATED),
+        (second, "c.txt", MigratedItem.Status.MIGRATED),
+        (third, "d.txt", MigratedItem.Status.MIGRATED),
+    ]:
+        MigratedItem.objects.create(
+            run=run, path=path, kind=MigratedItem.Kind.FILE, item_id=path, status=status
+        )
+
+    assert third.resumed_runs() == [second, first]
+    assert set(third.resumed_items().values_list("path", flat=True)) == {
+        "a.txt",
+        "c.txt",
+    }
+    assert not first.resumed_items().exists()

@@ -14,7 +14,7 @@ from django.core import validators
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, models, transaction
 from django.db.models import Exists, OuterRef
-from django.db.models.functions import Coalesce
+from django.db.models.functions import MD5, Coalesce
 from django.utils import timezone
 from django.utils.functional import lazy
 from django.utils.translation import gettext_lazy as _
@@ -643,6 +643,14 @@ class MigrationRun(BaseModel):
         null=True,
         related_name="destination_migration_runs",
     )
+    # The failed run this one resumes: its migrated items are not sent again.
+    resumed_from = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name="resumptions",
+    )
 
     objects = MigrationRunQuerySet.as_manager()
 
@@ -667,6 +675,25 @@ class MigrationRun(BaseModel):
 
     def __str__(self):
         return f"{self.status} migration run of {self.workspace_id}"
+
+    def clean(self):
+        """A run resumes a failed run of its own workspace and destination."""
+        resumed = self.resumed_from
+        if resumed is None:
+            return
+        if (resumed.workspace_id, resumed.destination) != (
+            self.workspace_id,
+            self.destination,
+        ):
+            raise ValidationError(
+                _("A run resumes a run of its workspace and destination."),
+                code="resumed_from_mismatch",
+            )
+        # Only on creation: the resumed run may be cleared afterwards.
+        if self._state.adding and resumed.status != self.Status.FAILURE:
+            raise ValidationError(
+                _("Only a failed run can be resumed."), code="resumed_from_not_failed"
+            )
 
     # Without its own credential, an unsaved empty Token stands for it: nothing
     # is stored, so the run fails as with an expired token, and never falls
@@ -750,9 +777,83 @@ class MigrationRun(BaseModel):
         """
         self.set_status(self.Status.CLEARED)
 
+    def resumed_runs(self) -> list["MigrationRun"]:
+        """The runs this one resumes, the latest first."""
+        runs = []
+        run = self.resumed_from
+        while run is not None:
+            runs.append(run)
+            run = run.resumed_from
+        return runs
+
+    def resumed_items(self):
+        """The items the runs this one resumes migrated: not sent again."""
+        return MigratedItem.objects.filter(
+            run__in=self.resumed_runs(), status=MigratedItem.Status.MIGRATED
+        )
+
     def get_failed_files_csv(self, source_label: str) -> str | None:
         """The CSV of the files this run could not migrate, or None."""
         return failed_files_csv(self.download_errors, self.upload_errors, source_label)
+
+
+class MigratedItem(BaseModel):
+    """A folder or file a run created on its destination, so that a run
+    resuming it does not send it again.
+
+    A file is CREATED once its item is requested, MIGRATED once its upload
+    ended: a resumption deletes a CREATED file from the destination and sends
+    it again. A folder is MIGRATED as soon as it is created.
+    """
+
+    class Kind(models.TextChoices):
+        FOLDER = "folder"
+        FILE = "file"
+
+    class Status(models.TextChoices):
+        CREATED = "CREATED"
+        MIGRATED = "MIGRATED"
+
+    run = models.ForeignKey(
+        MigrationRun,
+        on_delete=models.CASCADE,
+        related_name="migrated_items",
+    )
+    path = models.TextField(
+        help_text=_("Path relative to the workspace root."),
+    )
+    kind = models.CharField(max_length=10, choices=Kind.choices)
+    item_id = models.CharField(
+        max_length=255,
+        help_text=_("Id of the item on the destination."),
+    )
+    # A local path changes between runs (an item renamed at the source, or
+    # made unique by ensure_file_uniqueness): a resumption finds its items by
+    # their source id.
+    source_id = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        help_text=_("Id of the item on the source, empty if it has none."),
+    )
+    status = models.CharField(
+        max_length=10,
+        choices=Status.choices,
+        default=Status.CREATED,
+    )
+
+    class Meta:
+        constraints = [
+            # On a hash: a B-tree entry holds ~2700 bytes, less than a deep path.
+            # shortcut: no ON CONFLICT upsert on an expression, write with
+            # update_or_create; add a path_hash field if bulk upserts are needed.
+            models.UniqueConstraint(
+                "run", MD5("path"), name="uniq_migrated_item_run_path"
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.status} {self.kind} {self.item_id} of run {self.run_id}"
 
 
 def prefetch_migration_runs_by_relevance(*related):
