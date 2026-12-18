@@ -106,6 +106,16 @@
     font-size: 0.75rem;
   }
 
+  /* A disabled button gets no hover: the tooltip listens on its wrapper. */
+  &__resume-blocked {
+    flex-shrink: 0;
+    display: inline-flex;
+
+    button {
+      pointer-events: none;
+    }
+  }
+
   &__status {
     flex-shrink: 0;
     display: inline-flex;

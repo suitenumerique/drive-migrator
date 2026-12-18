@@ -5,7 +5,6 @@ import {
   Button,
   Loader,
   VariantType,
-  useModals,
 } from '@gouvfr-lasuite/cunningham-react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
@@ -14,6 +13,10 @@ import { FormProvider, Resolver, useForm } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 
 import { MigrationConfirmModal } from '@/app/dashboard/_components/MigrationConfirmModal';
+import {
+  RelaunchAction,
+  RelaunchMigrationModal,
+} from '@/app/dashboard/_components/RelaunchMigrationModal';
 import {
   SharedAccessModal,
   SharedAccessMode,
@@ -47,9 +50,11 @@ export const WorkspacesToMigrate = ({
   const { helpContactEmail } = useMigrationConfig();
   const { t } = useTranslation();
   const { fetchApi } = useApi();
-  const modals = useModals();
   const [isDownloading, setIsDownloading] = useState(false);
   const [isMigrating, setIsMigrating] = useState(false);
+  // The failed workspace whose migration the user relaunches, if any.
+  const [toRelaunch, setToRelaunch] = useState<Workspace | null>(null);
+  const [isRelaunching, setIsRelaunching] = useState(false);
   const [isSharedAccessModalOpen, setIsSharedAccessModalOpen] = useState(false);
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
   const [sharedAccessMode, setSharedAccessMode] =
@@ -217,34 +222,23 @@ export const WorkspacesToMigrate = ({
     }
   };
 
-  const resumeMigration = async (workspace: Workspace) => {
-    const decision = await modals.confirmationModal({
-      title: t('Reprendre la migration ?'),
-      children: (
-        <>
-          <p>
-            {t(
-              'La migration de {{title}} reprendra là où elle s’est arrêtée : les fichiers déjà migrés ne seront pas envoyés à nouveau.',
-              { title: workspace.title },
-            )}
-          </p>
-          <p>
-            {t(
-              'Si des dossiers ou des fichiers ont été déplacés, renommés, modifiés ou supprimés depuis l’échec, dans l’espace d’origine ou dans Fichiers, la reprise peut échouer ou ne pas en tenir compte : un fichier modifié garde son ancienne version, un dossier renommé garde son ancien nom. La migration devra alors être recommencée depuis le début.',
-            )}
-          </p>
-        </>
-      ),
-    });
-    if (decision !== 'yes') {
+  // Resume the failed migration where it stopped, or restart it from scratch.
+  const relaunchMigration = async (action: RelaunchAction) => {
+    if (toRelaunch === null) {
       return;
     }
-    await fetchApi(
-      `workspaces/${workspace.id}/resume/`,
-      { method: 'POST' },
-      { closableError: true },
-    );
-    router.push('/finish');
+    setIsRelaunching(true);
+    try {
+      await fetchApi(
+        `workspaces/${toRelaunch.id}/${action}/`,
+        { method: 'POST' },
+        { closableError: true },
+      );
+      router.push('/finish');
+    } finally {
+      setIsRelaunching(false);
+      setToRelaunch(null);
+    }
   };
 
   const canMigrate = flags?.[FeatureFlags.ALLOW_NEW_TASKS];
@@ -398,9 +392,10 @@ export const WorkspacesToMigrate = ({
                 failed={workspace.status === WorkspaceStatus.FAILURE}
                 onResume={
                   canMigrate && workspace.is_resumable
-                    ? () => void resumeMigration(workspace)
+                    ? () => setToRelaunch(workspace)
                     : undefined
                 }
+                resumeBlocker={canMigrate ? workspace.resume_blocker : null}
                 migrated={workspace.status === WorkspaceStatus.SUCCESS}
               />
             ))}
@@ -444,6 +439,12 @@ export const WorkspacesToMigrate = ({
           onConfirm={() => void confirmMigration()}
           selectedCount={selectedCount}
           isConfirming={isMigrating}
+        />
+        <RelaunchMigrationModal
+          workspace={toRelaunch}
+          onClose={() => setToRelaunch(null)}
+          onRelaunch={(action) => void relaunchMigration(action)}
+          isRelaunching={isRelaunching}
         />
       </FormProvider>
     </div>

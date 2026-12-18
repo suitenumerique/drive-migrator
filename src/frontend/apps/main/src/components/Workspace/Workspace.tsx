@@ -25,7 +25,11 @@ export interface Workspace {
   integrity: WorkspaceIntegrity | null;
   // The user may resume its failed Drive migration.
   is_resumable: boolean;
+  // Why the user may not resume its failed migration, if resumption is on.
+  resume_blocker: ResumeBlocker | null;
 }
+
+export type ResumeBlocker = 'not_drive' | 'other_user';
 
 // Some source files did not make it, or the check found an unexplained loss.
 // Sent files include those still under malware analysis, which are no loss.

@@ -19,6 +19,7 @@ and this project adheres to
 - ✨(backend) resume a failed Drive migration where it stopped
 - 🚩(backend) put resuming a failed migration behind a feature flag
 - ✨(backend) restart a failed Drive migration from scratch
+- ✨(frontend) resume or restart a failed Drive migration from its card
 
 ### Changed
 

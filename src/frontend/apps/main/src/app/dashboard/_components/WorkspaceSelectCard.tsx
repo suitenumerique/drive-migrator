@@ -7,7 +7,11 @@ import { useTranslation } from 'react-i18next';
 
 import { Badge } from '@/components/Badge/Badge';
 import { Button } from '@/components/Button/Button';
-import { Workspace, hasIntegrityGap } from '@/components/Workspace/Workspace';
+import {
+  ResumeBlocker,
+  Workspace,
+  hasIntegrityGap,
+} from '@/components/Workspace/Workspace';
 import { getFrontendTheme, tokens } from '@/cunningham';
 
 import './WorkspaceSelectCard.scss';
@@ -19,6 +23,8 @@ type WorkspaceSelectCardProps = {
   failed?: boolean;
   // Shown on a failed card: resumes its migration where it stopped.
   onResume?: () => void;
+  // Shown on a failed card without onResume: why it can't be resumed.
+  resumeBlocker?: ResumeBlocker | null;
 };
 
 export const WorkspaceSelectCard = ({
@@ -27,6 +33,7 @@ export const WorkspaceSelectCard = ({
   pending = false,
   failed = false,
   onResume,
+  resumeBlocker = null,
 }: WorkspaceSelectCardProps) => {
   const { t } = useTranslation();
   const { setValue } = useFormContext();
@@ -181,6 +188,29 @@ export const WorkspaceSelectCard = ({
         >
           {t('Reprendre')}
         </Button>
+      )}
+      {failed && !onResume && resumeBlocker && (
+        <Tooltip
+          placement="left"
+          content={
+            resumeBlocker === 'not_drive'
+              ? t('Seule une migration vers Fichiers peut être reprise.')
+              : t(
+                  'Seule la personne qui a lancé la migration peut la reprendre.',
+                )
+          }
+        >
+          <span className="workspace-select-card__resume-blocked">
+            <Button
+              className="workspace-select-card__resume"
+              size="small"
+              variant="bordered"
+              disabled
+            >
+              {t('Reprendre')}
+            </Button>
+          </span>
+        </Tooltip>
       )}
       {migrated && (
         <span

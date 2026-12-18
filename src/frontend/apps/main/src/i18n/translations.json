@@ -83,11 +83,9 @@
       "Vous n’administrez pas cette organisation.": "You do not administer this organization.",
       "L'actualisation a échoué. Veuillez réessayer.": "The refresh failed. Please try again.",
       "Connectés au migrateur : {{connected}} sur {{managers}}": "Connected to the migrator: {{connected}} of {{managers}}",
-      "Reprendre": "Resume",
-      "Reprendre la migration ?": "Resume the migration?",
-      "La migration de {{title}} reprendra là où elle s’est arrêtée : les fichiers déjà migrés ne seront pas envoyés à nouveau.": "The migration of {{title}} will resume where it stopped: the files already migrated will not be sent again.",
-      "Si des dossiers ou des fichiers ont été déplacés, renommés, modifiés ou supprimés depuis l’échec, dans l’espace d’origine ou dans Fichiers, la reprise peut échouer ou ne pas en tenir compte : un fichier modifié garde son ancienne version, un dossier renommé garde son ancien nom. La migration devra alors être recommencée depuis le début.": "If folders or files were moved, renamed, modified or deleted since the failure, in the original space or in Fichiers, the resumption may fail or ignore these changes: a modified file keeps its former version, a renamed folder keeps its former name. The migration will then have to start over from the beginning.",
-      "api_errors.WorkspaceNotResumable": "This migration cannot be resumed."
+      "api_errors.WorkspaceNotResumable": "This migration cannot be resumed.",
+      "api_errors.WorkspaceAlreadyExporting": "A migration of this space is already in progress",
+      "api_errors.FeatureNotEnabled": "This feature is not enabled for your account."
     }
   },
   "fr": {
@@ -178,7 +176,17 @@
       "Vous n’administrez pas cette organisation.": "Vous n’administrez pas cette organisation.",
       "L'actualisation a échoué. Veuillez réessayer.": "L'actualisation a échoué. Veuillez réessayer.",
       "Connectés au migrateur : {{connected}} sur {{managers}}": "Connectés au migrateur : {{connected}} sur {{managers}}",
-      "api_errors.WorkspaceNotResumable": "Cette migration ne peut pas être reprise."
+      "api_errors.WorkspaceNotResumable": "Cette migration ne peut pas être reprise.",
+      "Reprendre": "Reprendre",
+      "Reprendre la migration ?": "Reprendre la migration ?",
+      "La migration de {{title}} reprendra là où elle s’est arrêtée : les fichiers déjà migrés ne seront pas envoyés à nouveau.": "La migration de {{title}} reprendra là où elle s’est arrêtée : les fichiers déjà migrés ne seront pas envoyés à nouveau.",
+      "Si des dossiers ou des fichiers ont été déplacés, renommés, modifiés ou supprimés depuis l’échec, dans l’espace d’origine ou dans Fichiers, la reprise peut échouer ou ne pas en tenir compte : un fichier modifié garde son ancienne version, un dossier renommé garde son ancien nom.": "Si des dossiers ou des fichiers ont été déplacés, renommés, modifiés ou supprimés depuis l’échec, dans l’espace d’origine ou dans Fichiers, la reprise peut échouer ou ne pas en tenir compte : un fichier modifié garde son ancienne version, un dossier renommé garde son ancien nom.",
+      "Annuler": "Annuler",
+      "Recommencer depuis le début": "Recommencer depuis le début",
+      "Recommencer depuis le début envoie à nouveau tous les fichiers dans un nouveau dossier : le dossier de la migration échouée reste dans Fichiers.": "Recommencer depuis le début envoie à nouveau tous les fichiers dans un nouveau dossier : le dossier de la migration échouée reste dans Fichiers.",
+      "api_errors.FeatureNotEnabled": "Cette fonctionnalité n'est pas activée pour votre compte.",
+      "Seule une migration vers Fichiers peut être reprise.": "Seule une migration vers Fichiers peut être reprise.",
+      "Seule la personne qui a lancé la migration peut la reprendre.": "Seule la personne qui a lancé la migration peut la reprendre."
     }
   }
 }
