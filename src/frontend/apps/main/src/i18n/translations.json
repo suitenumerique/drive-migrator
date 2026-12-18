@@ -82,7 +82,12 @@
       "La synchronisation prend plus de temps que prévu. Réessayez dans quelques instants.": "Synchronization is taking longer than expected. Try again in a moment.",
       "Vous n’administrez pas cette organisation.": "You do not administer this organization.",
       "L'actualisation a échoué. Veuillez réessayer.": "The refresh failed. Please try again.",
-      "Connectés au migrateur : {{connected}} sur {{managers}}": "Connected to the migrator: {{connected}} of {{managers}}"
+      "Connectés au migrateur : {{connected}} sur {{managers}}": "Connected to the migrator: {{connected}} of {{managers}}",
+      "Reprendre": "Resume",
+      "Reprendre la migration ?": "Resume the migration?",
+      "La migration de {{title}} reprendra là où elle s’est arrêtée : les fichiers déjà migrés ne seront pas envoyés à nouveau.": "The migration of {{title}} will resume where it stopped: the files already migrated will not be sent again.",
+      "Si des dossiers ou des fichiers ont été déplacés, renommés, modifiés ou supprimés depuis l’échec, dans l’espace d’origine ou dans Fichiers, la reprise peut échouer ou ne pas en tenir compte : un fichier modifié garde son ancienne version, un dossier renommé garde son ancien nom. La migration devra alors être recommencée depuis le début.": "If folders or files were moved, renamed, modified or deleted since the failure, in the original space or in Fichiers, the resumption may fail or ignore these changes: a modified file keeps its former version, a renamed folder keeps its former name. The migration will then have to start over from the beginning.",
+      "api_errors.WorkspaceNotResumable": "This migration cannot be resumed."
     }
   },
   "fr": {
@@ -172,7 +177,8 @@
       "La synchronisation prend plus de temps que prévu. Réessayez dans quelques instants.": "La synchronisation prend plus de temps que prévu. Réessayez dans quelques instants.",
       "Vous n’administrez pas cette organisation.": "Vous n’administrez pas cette organisation.",
       "L'actualisation a échoué. Veuillez réessayer.": "L'actualisation a échoué. Veuillez réessayer.",
-      "Connectés au migrateur : {{connected}} sur {{managers}}": "Connectés au migrateur : {{connected}} sur {{managers}}"
+      "Connectés au migrateur : {{connected}} sur {{managers}}": "Connectés au migrateur : {{connected}} sur {{managers}}",
+      "api_errors.WorkspaceNotResumable": "Cette migration ne peut pas être reprise."
     }
   }
 }

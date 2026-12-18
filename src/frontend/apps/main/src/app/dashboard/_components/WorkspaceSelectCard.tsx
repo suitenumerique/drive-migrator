@@ -6,6 +6,7 @@ import { useController, useFormContext } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 
 import { Badge } from '@/components/Badge/Badge';
+import { Button } from '@/components/Button/Button';
 import { Workspace, hasIntegrityGap } from '@/components/Workspace/Workspace';
 import { getFrontendTheme, tokens } from '@/cunningham';
 
@@ -16,6 +17,8 @@ type WorkspaceSelectCardProps = {
   migrated?: boolean;
   pending?: boolean;
   failed?: boolean;
+  // Shown on a failed card: resumes its migration where it stopped.
+  onResume?: () => void;
 };
 
 export const WorkspaceSelectCard = ({
@@ -23,6 +26,7 @@ export const WorkspaceSelectCard = ({
   migrated = false,
   pending = false,
   failed = false,
+  onResume,
 }: WorkspaceSelectCardProps) => {
   const { t } = useTranslation();
   const { setValue } = useFormContext();
@@ -167,6 +171,16 @@ export const WorkspaceSelectCard = ({
           {t('Échoué')}
           {integrityDetails}
         </span>
+      )}
+      {failed && onResume && (
+        <Button
+          className="workspace-select-card__resume"
+          size="small"
+          variant="bordered"
+          onClick={onResume}
+        >
+          {t('Reprendre')}
+        </Button>
       )}
       {migrated && (
         <span

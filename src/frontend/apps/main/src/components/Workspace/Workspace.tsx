@@ -23,6 +23,8 @@ export interface Workspace {
   destination_metadata: Record<string, Record<string, unknown>>;
   is_truncated: boolean;
   integrity: WorkspaceIntegrity | null;
+  // The user may resume its failed Drive migration.
+  is_resumable: boolean;
 }
 
 // Some source files did not make it, or the check found an unexplained loss.

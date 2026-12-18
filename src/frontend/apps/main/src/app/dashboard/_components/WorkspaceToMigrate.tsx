@@ -5,6 +5,7 @@ import {
   Button,
   Loader,
   VariantType,
+  useModals,
 } from '@gouvfr-lasuite/cunningham-react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
@@ -20,7 +21,7 @@ import {
 import { WorkspaceSelectCard } from '@/app/dashboard/_components/WorkspaceSelectCard';
 import { WorkspaceByStatus } from '@/app/dashboard/page';
 import emptySpacesIllustration from '@/assets/images/empty-spaces-illustration.svg?url';
-import { WorkspaceStatus } from '@/components/Workspace/Workspace';
+import { Workspace, WorkspaceStatus } from '@/components/Workspace/Workspace';
 import { ArrowLeftIcon } from '@/components/icons/ArrowLeftIcon';
 import {
   MIGRATION_TARGET_STORAGE_KEY,
@@ -46,6 +47,7 @@ export const WorkspacesToMigrate = ({
   const { helpContactEmail } = useMigrationConfig();
   const { t } = useTranslation();
   const { fetchApi } = useApi();
+  const modals = useModals();
   const [isDownloading, setIsDownloading] = useState(false);
   const [isMigrating, setIsMigrating] = useState(false);
   const [isSharedAccessModalOpen, setIsSharedAccessModalOpen] = useState(false);
@@ -215,6 +217,36 @@ export const WorkspacesToMigrate = ({
     }
   };
 
+  const resumeMigration = async (workspace: Workspace) => {
+    const decision = await modals.confirmationModal({
+      title: t('Reprendre la migration ?'),
+      children: (
+        <>
+          <p>
+            {t(
+              'La migration de {{title}} reprendra là où elle s’est arrêtée : les fichiers déjà migrés ne seront pas envoyés à nouveau.',
+              { title: workspace.title },
+            )}
+          </p>
+          <p>
+            {t(
+              'Si des dossiers ou des fichiers ont été déplacés, renommés, modifiés ou supprimés depuis l’échec, dans l’espace d’origine ou dans Fichiers, la reprise peut échouer ou ne pas en tenir compte : un fichier modifié garde son ancienne version, un dossier renommé garde son ancien nom. La migration devra alors être recommencée depuis le début.',
+            )}
+          </p>
+        </>
+      ),
+    });
+    if (decision !== 'yes') {
+      return;
+    }
+    await fetchApi(
+      `workspaces/${workspace.id}/resume/`,
+      { method: 'POST' },
+      { closableError: true },
+    );
+    router.push('/finish');
+  };
+
   const canMigrate = flags?.[FeatureFlags.ALLOW_NEW_TASKS];
   const watchedValues = methods.watch();
   const isSomethingSelected = selectableWorkspaces.some(
@@ -364,6 +396,11 @@ export const WorkspacesToMigrate = ({
                 workspace={workspace}
                 pending={workspace.status === WorkspaceStatus.PENDING}
                 failed={workspace.status === WorkspaceStatus.FAILURE}
+                onResume={
+                  canMigrate && workspace.is_resumable
+                    ? () => void resumeMigration(workspace)
+                    : undefined
+                }
                 migrated={workspace.status === WorkspaceStatus.SUCCESS}
               />
             ))}
