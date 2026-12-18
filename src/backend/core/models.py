@@ -383,6 +383,23 @@ class Workspace(BaseModel):
             return prefetched[0] if prefetched else None
         return self._runs_by_relevance().first()
 
+    def resumable_run(self, user):
+        """The failed Drive run user may resume (see MigrationRun.resumed_from),
+        or None.
+
+        Only the run the API displays, and only by its user: the Drive folder
+        of a failed run is not shared with the other users yet.
+        """
+        run = self.current_migration_run()
+        if (
+            run is None
+            or run.status != MigrationRun.Status.FAILURE
+            or run.destination != Token.Backend.DRIVE
+            or run.user_id != user.id
+        ):
+            return None
+        return run
+
     def latest_migration_runs(self) -> dict:
         """The most relevant run of each destination, keyed by destination.
 

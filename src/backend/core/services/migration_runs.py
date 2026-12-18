@@ -11,7 +11,9 @@ from core.models import MigrationRun, Token
 logger = structlog.get_logger(__name__)
 
 
-def start_migration_run(workspace, destination, user=None, force=False):
+def start_migration_run(  # pylint: disable=too-many-arguments
+    workspace, destination, user=None, force=False, resumed_from=None
+):
     """Create the PENDING run of a workspace towards destination, with the
     credentials of the user's last logins on the source and the destination.
 
@@ -19,7 +21,8 @@ def start_migration_run(workspace, destination, user=None, force=False):
     set: its succeeded runs stay as history either way.
 
     Raises ValidationError when the workspace was already migrated and
-    force is not set, or when a run is in progress. Two starts racing
+    force is not set, when a run is in progress, or when resumed_from is
+    not a failed run of the workspace and destination. Two starts racing
     past the validation get IntegrityError instead: callers handle both.
     """
     if (
@@ -39,6 +42,7 @@ def start_migration_run(workspace, destination, user=None, force=False):
         user=user,
         destination=destination,
         status=MigrationRun.Status.PENDING,
+        resumed_from=resumed_from,
         # The credentials of the user's last logins: the run keeps using
         # them, whatever login comes next.
         source_token=(

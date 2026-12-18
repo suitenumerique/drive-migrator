@@ -7,7 +7,7 @@ from django_celery_results.models import TaskResult
 from rest_framework.test import APIClient
 
 from core import factories
-from core.models import ExtraTaskInfo
+from core.models import ExtraTaskInfo, MigrationRun
 
 pytestmark = pytest.mark.django_db
 
@@ -365,3 +365,23 @@ def test_download_archive_reads_the_archive_run(monkeypatch):
 
     assert response.json() == {"url": "http://s3/workspace.zip"}
     assert signed == ["workspace.zip"]
+
+
+def test_a_failed_drive_migration_is_resumable_by_its_user_only():
+    """The Drive folder of a failed run is not shared with the other users."""
+    starter, other = factories.UserFactory(), factories.UserFactory()
+    workspace = factories.WorkspaceFactory()
+    factories.MigrationRunFactory(
+        workspace=workspace, status=MigrationRun.Status.FAILURE, user=starter
+    )
+
+    def is_resumable(user):
+        user.workspaces.add(workspace)
+        client = APIClient()
+        client.force_login(user)
+        return client.get(f"/api/v1.0/workspaces/{workspace.id}/").json()[
+            "is_resumable"
+        ]
+
+    assert is_resumable(starter) is True
+    assert is_resumable(other) is False

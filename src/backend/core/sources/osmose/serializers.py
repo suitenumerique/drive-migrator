@@ -31,6 +31,7 @@ class WorkspaceSerializer(serializers.ModelSerializer):
     )
     is_truncated = serializers.BooleanField(source="run_is_truncated", read_only=True)
     integrity = serializers.SerializerMethodField()
+    is_resumable = serializers.SerializerMethodField()
 
     class Meta:
         model = Workspace
@@ -44,7 +45,13 @@ class WorkspaceSerializer(serializers.ModelSerializer):
             "destination_metadata",
             "is_truncated",
             "integrity",
+            "is_resumable",
         ]
+
+    def get_is_resumable(self, obj) -> bool:
+        """Whether the requesting user may resume the failed migration."""
+        request = self.context.get("request")
+        return request is not None and obj.resumable_run(request.user) is not None
 
     @extend_schema_field(WorkspaceIntegritySerializer(allow_null=True))
     def get_integrity(self, obj):

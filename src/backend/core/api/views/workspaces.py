@@ -1,8 +1,11 @@
 """Workspaces viewsets"""
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import IntegrityError
 from django.db.models import JSONField, OuterRef, Subquery
 from django.db.models.functions import Lower
 from django.forms.fields import UUIDField
 
+import structlog
 from django_filters.rest_framework import DjangoFilterBackend, FilterSet
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import viewsets
@@ -10,9 +13,11 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 
+from ...analytics import posthog_capture
 from ...backends.destination import DestinationRegistry
 from ...models import (
     ExtraTaskInfo,
+    FeatureFlag,
     MigrationRun,
     Workspace,
     current_run_status,
@@ -20,9 +25,15 @@ from ...models import (
 )
 from ...processing.folder_helper import ARCHIVE_S3_KEY, ArchiveManager
 from ...processing.rejected_files import RejectedFilesArchive
+from ...services.migration_runs import start_migration_run
 from ...sources.osmose.serializers import WorkspaceSerializer
+from ...utils import is_feature
+from .. import APIException
 from ..filters import MultipleValueFilter
 from ..permissions import IsAuthenticated
+from .workspaces_process import WorkspacesProcessAPIView, push_workspace_task
+
+logger = structlog.get_logger(__name__)
 
 
 class WorkspacesFilterSet(FilterSet):
@@ -76,6 +87,37 @@ class WorkspacesViewset(viewsets.ReadOnlyModelViewSet):  # pylint: disable=too-m
             .prefetch_related(prefetch_migration_runs_by_relevance())
             .order_by(current_run_status(), Lower("title"))
         )
+
+    @action(detail=True, methods=["post"])
+    def resume(self, request, *args, **kwargs):
+        """Resume the failed Drive migration of the workspace where it stopped."""
+        user = request.user
+        if not is_feature(FeatureFlag.Name.ALLOW_NEW_TASKS, user):
+            raise APIException("FeatureNotEnabled")
+        workspace = self.get_object()
+        failed = workspace.resumable_run(user)
+        if failed is None:
+            raise APIException("WorkspaceNotResumable")
+        WorkspacesProcessAPIView().validation(
+            user, {str(workspace.id): [failed.destination]}, [workspace]
+        )
+        try:
+            # Forced: the workspace may have been migrated before this failure.
+            run = start_migration_run(
+                workspace, failed.destination, user, force=True, resumed_from=failed
+            )
+        except (DjangoValidationError, IntegrityError) as exc:
+            # Another launch of the same workspace won the race.
+            raise APIException("WorkspaceAlreadyExporting") from exc
+        push_workspace_task(run)
+        logger.info(
+            "migration_run_resumed",
+            migration_run_id=str(run.id),
+            resumed_run_id=str(failed.id),
+            workspace_id=str(workspace.id),
+        )
+        posthog_capture("migration_resumed", user, run=run)
+        return Response()
 
     @action(detail=True)
     def download_archive(self, request, *args, **kwargs):
