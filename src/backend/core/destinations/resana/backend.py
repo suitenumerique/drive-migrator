@@ -19,7 +19,12 @@ class ResanaDestinationBackend(AbstractDestinationBackend):
     name = "resana"
     label = "Resana"
 
-    def export(self, run, local_folder_path: str) -> None:
+    def export(
+        self,
+        run,
+        local_folder_path: str,
+        source_ids: dict[str, str] | None = None,  # pylint: disable=unused-argument
+    ) -> None:
         workspace = run.workspace
         if workspace.members:
             csv_path = os.path.join(local_folder_path, "osmose_users.csv")

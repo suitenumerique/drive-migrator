@@ -130,7 +130,9 @@ def test_export_loads_the_run_and_marks_it_processing():
 
     source_backend.begin_export.assert_called_once_with(run)
     mock_dr.get.assert_called_once_with("drive")
-    mock_dr.get.return_value.export.assert_called_once_with(run, "/tmp/ws-1")
+    mock_dr.get.return_value.export.assert_called_once_with(
+        run, "/tmp/ws-1", source_ids={}
+    )
     run.refresh_from_db()
     assert run.status == MigrationRun.Status.PROCESSING
 
@@ -401,7 +403,7 @@ def test_export_calls_the_destination_of_the_run(run):
     _, _, mock_dest_registry = _run_export(run, dest_backend=dest_drive)
 
     mock_dest_registry.get.assert_called_once_with("drive")
-    dest_drive.export.assert_called_once_with(run, "/tmp/ws-1")
+    dest_drive.export.assert_called_once_with(run, "/tmp/ws-1", source_ids={})
 
 
 # ---------------------------------------------------------------------------
@@ -944,4 +946,19 @@ def test_export_logs_token_status_only_for_used_services(workspace, user, run):
         resana=False,
         drive=False,
         run=run,
+    )
+
+
+def test_export_passes_the_source_id_of_each_downloaded_item(run, mock_tracker_cls):  # pylint: disable=unused-argument
+    """The destination tracks each file and folder by its source id."""
+    dest_drive = _destination("drive")
+
+    def one_file_written(creator):
+        creator.written_files = {"f1": "docs/a.txt"}
+        creator.written_folders = {"d1": "docs"}
+
+    _run_export_with_tracker(run, dest_drive, one_file_written)
+
+    dest_drive.export.assert_called_once_with(
+        run, "/tmp/ws-1", source_ids={"docs/a.txt": "f1", "docs": "d1"}
     )

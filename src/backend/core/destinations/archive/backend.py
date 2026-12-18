@@ -27,7 +27,12 @@ class ArchiveDestinationBackend(AbstractDestinationBackend):
     name = "archive"
     label = "Archive ZIP"
 
-    def export(self, run, local_folder_path: str) -> None:
+    def export(
+        self,
+        run,
+        local_folder_path: str,
+        source_ids: dict[str, str] | None = None,  # pylint: disable=unused-argument
+    ) -> None:
         workspace = run.workspace
         csv_path = None
         if workspace.members:

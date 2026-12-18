@@ -67,10 +67,14 @@ class AbstractDestinationBackend(ABC):
                     )
 
     @abstractmethod
-    def export(self, run, local_folder_path: str) -> None:
+    def export(
+        self, run, local_folder_path: str, source_ids: dict[str, str] | None = None
+    ) -> None:
         """
         Export the locally assembled workspace of run (a MigrationRun) to this
         destination, for run.user. Records its metadata on the run.
+        source_ids maps the path of each downloaded file, relative to
+        local_folder_path, to its id on the source.
         Sync destinations (e.g. archive) set the run to SUCCESS when done.
         Async destinations (e.g. Resana job) leave it PROCESSING: their
         poll_completion() finishes it. Raising sets it to FAILURE.

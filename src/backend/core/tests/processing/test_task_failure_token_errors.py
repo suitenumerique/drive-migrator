@@ -230,6 +230,7 @@ def test_root_folder_id_is_saved_before_the_upload(monkeypatch, tmp_path, settin
     monkeypatch.setattr(
         "core.destinations.drive.backend.RejectedFilesArchive", MagicMock()
     )
+    monkeypatch.setattr(DriveDestinationBackend, "_track", lambda *a, **kw: None)
     (tmp_path / "a.txt").write_text("a")
 
     with pytest.raises(RuntimeError):

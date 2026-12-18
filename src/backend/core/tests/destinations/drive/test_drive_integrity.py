@@ -13,6 +13,12 @@ from core.models import MigrationRun, Workspace
 
 
 @pytest.fixture(autouse=True)
+def _no_migrated_items(monkeypatch):
+    """The runs here are mocks: test_drive_migrated_items tests the tracking."""
+    monkeypatch.setattr(DriveDestinationBackend, "_track", lambda *a, **kw: None)
+
+
+@pytest.fixture(autouse=True)
 def _patch_mails_manager():
     """Prevent real MailsManager calls (DB access) across all tests in this module."""
     with patch("core.destinations.drive.backend.MailsManager"):

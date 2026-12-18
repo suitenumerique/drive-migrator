@@ -345,7 +345,16 @@ def _export_workspace(run, folder, source_backend, integrity_tracker):
     logger.info("Calling %s export ...", dest_backend.name)
     # Registered first so a destination that fails midway is still checked.
     integrity_tracker.add_exported_destination(dest_backend)
-    dest_backend.export(run, local_path)
+    dest_backend.export(
+        run,
+        local_path,
+        source_ids={
+            path: source_id
+            for source_id, path in (
+                creator.written_folders | creator.written_files
+            ).items()
+        },
+    )
 
 
 @app.task

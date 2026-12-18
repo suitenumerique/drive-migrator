@@ -7,6 +7,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from django.conf import settings
+from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 import structlog
@@ -27,7 +28,7 @@ from core.destinations.drive.drive_backend import (
     uses_user_identity,
 )
 from core.mails_manager import MailsManager
-from core.models import MigrationRun
+from core.models import MigratedItem, MigrationRun
 from core.processing.integrity import Stage
 from core.processing.rejected_files import RejectedFilesArchive
 
@@ -57,9 +58,12 @@ class _UploadLog:
 
     workspace_id: str
     backend: DriveBackend
+    run_id: uuid.UUID | None = None
     root_id: str | None = None
     # Local path relative to the workspace root -> Drive item id.
     items: dict[str, str] = field(default_factory=dict)
+    # Local path of each downloaded file and created folder -> its source id.
+    source_ids: dict[str, str] = field(default_factory=dict)
     # Files refused on upload.
     rejected: list[RejectedFile] = field(default_factory=list)
 
@@ -117,10 +121,17 @@ class DriveDestinationBackend(AbstractDestinationBackend):
             return make_user_drive_backend(run.user, run.drive_credential())
         return DriveServiceAccountBackend()
 
-    def export(self, run, local_folder_path: str) -> None:
+    def export(
+        self, run, local_folder_path: str, source_ids: dict[str, str] | None = None
+    ) -> None:
         workspace, user = run.workspace, run.user
         backend = self._make_backend(run)
-        self._upload_log = _UploadLog(workspace_id=workspace.id, backend=backend)
+        self._upload_log = _UploadLog(
+            workspace_id=workspace.id,
+            backend=backend,
+            run_id=run.id,
+            source_ids=source_ids or {},
+        )
 
         root = backend.create_folder(workspace.title)
         root_id = root["id"]
@@ -214,12 +225,20 @@ class DriveDestinationBackend(AbstractDestinationBackend):
             relative_path = os.path.join(relative_dir, entry.name)
             if entry.is_dir():
                 folder = backend.create_subfolder(entry.name, parent_id=drive_parent_id)
+                self._track(
+                    relative_path,
+                    MigratedItem.Kind.FOLDER,
+                    folder["id"],
+                    MigratedItem.Status.MIGRATED,
+                )
                 self._upload_tree(backend, entry.path, folder["id"], relative_path)
             elif entry.is_file():
                 # Logged before the request so a failed creation can still be
                 # looked up on Drive by the integrity check.
                 item_id = str(uuid.uuid4())
                 self._upload_log.items[relative_path] = item_id
+                # Saved before the request too: a resumption sends it again.
+                self._track(relative_path, MigratedItem.Kind.FILE, item_id)
                 size = entry.stat().st_size
                 # On a failure, the last of these Sentry breadcrumbs names the file.
                 logger.info("Uploading file %s (%s bytes)", item_id, size)
@@ -243,6 +262,8 @@ class DriveDestinationBackend(AbstractDestinationBackend):
                     continue
                 # Drive may have replaced a recovered pending item with a new id.
                 self._upload_log.items[relative_path] = item["id"]
+                if item["id"] != item_id:
+                    self._track(relative_path, MigratedItem.Kind.FILE, item["id"])
                 try:
                     backend.upload_to_s3(item["policy"], entry.path)
                     backend.notify_upload_ended(item["id"])
@@ -251,6 +272,38 @@ class DriveDestinationBackend(AbstractDestinationBackend):
                     if rejection is None:
                         raise
                     self._reject(relative_path, rejection)
+                    continue
+                self._track(
+                    relative_path,
+                    MigratedItem.Kind.FILE,
+                    item["id"],
+                    MigratedItem.Status.MIGRATED,
+                )
+
+    def _track(
+        self,
+        relative_path: str,
+        kind: str,
+        item_id: str,
+        status: str = MigratedItem.Status.CREATED,
+    ) -> None:
+        """Save what the run created at relative_path on Drive."""
+        fields = {
+            "kind": kind,
+            "item_id": item_id,
+            "status": status,
+            "source_id": self._upload_log.source_ids.get(relative_path, ""),
+        }
+        # One query for the update of a file; update_or_create takes four.
+        if not MigratedItem.objects.filter(
+            run_id=self._upload_log.run_id, path=relative_path
+        ).update(**fields, updated_at=timezone.now()):
+            MigratedItem.objects.create(
+                run_id=self._upload_log.run_id, path=relative_path, **fields
+            )
+        if status == MigratedItem.Status.MIGRATED:
+            # Without the path: file names may be personal data.
+            logger.info("drive_item_migrated", item_id=item_id, kind=kind)
 
     def _reject(self, relative_path: str, rejection: FileRejection) -> None:
         """Record a file skipped because it was refused."""

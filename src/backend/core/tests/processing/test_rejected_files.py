@@ -28,7 +28,7 @@ class FakeDestination(AbstractDestinationBackend):
     name = "fake"
     label = "Fake Destination"
 
-    def export(self, run, local_folder_path):
+    def export(self, run, local_folder_path, source_ids=None):
         pass
 
 
