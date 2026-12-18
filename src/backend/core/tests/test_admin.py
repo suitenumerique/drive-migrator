@@ -13,6 +13,7 @@ from django.utils import timezone
 
 import pytest
 from django_celery_results.models import TaskResult
+from structlog.testing import capture_logs
 
 from core.admin import TaskResultListAdmin, UserAdmin, WorkspaceAdmin
 from core.factories import (
@@ -24,10 +25,12 @@ from core.factories import (
 )
 from core.models import (
     ExtraTaskInfo,
+    MigrationRun,
     ResanaEmailMapping,
     User,
     Workspace,
 )
+from core.services.migration_runs import start_migration_run
 
 pytestmark = pytest.mark.django_db
 
@@ -122,6 +125,71 @@ def test_reset_resana_connection_applies_to_every_selected_user():
     for user in users:
         user.refresh_from_db()
         assert latest_token(user, "resana").access_token == ""
+
+
+def _restore(*workspaces, confirmed=True):
+    """Run the restore action on workspaces, through the admin, confirmed or not."""
+    data = {"action": "restore", "_selected_action": [w.pk for w in workspaces]}
+    if confirmed:
+        data["post"] = "yes"
+    with capture_logs() as logs:
+        response = _admin_client().post("/admin/core/workspace/", data)
+    return response, logs
+
+
+def test_restore_asks_first_and_changes_nothing():
+    """Nothing in the admin undoes a restore: a confirmation page lists the
+    workspaces first."""
+    run = MigrationRunFactory(status="SUCCESS", workspace__title="Équipe")
+
+    response, _ = _restore(run.workspace, confirmed=False)
+
+    assert response.status_code == 200
+    assert "Yes, restore" in response.content.decode()
+    assert "Équipe" in response.content.decode()
+    run.refresh_from_db()
+    assert run.status == MigrationRun.Status.SUCCESS
+
+
+def test_restore_lets_a_finished_workspace_be_migrated_anew():
+    """Its finished runs are cleared, kept as history: the workspace counts as
+    never migrated, and a new migration starts from scratch."""
+    workspace = WorkspaceFactory()
+    succeeded = MigrationRunFactory(workspace=workspace, status="SUCCESS")
+    failed = MigrationRunFactory(workspace=workspace, status="FAILURE")
+
+    response, logs = _restore(workspace)
+
+    assert response.status_code == 302
+    for run in (succeeded, failed):
+        run.refresh_from_db()
+        assert run.status == MigrationRun.Status.CLEARED
+    assert workspace.current_migration_run() is None
+    relaunched = start_migration_run(workspace, "archive", UserFactory())
+    assert relaunched.status == MigrationRun.Status.PENDING
+    restored = next(log for log in logs if log["event"] == "workspaces_restored")
+    assert restored["workspace_ids"] == [str(workspace.id)]
+    assert restored["runs_cleared"] == 2
+
+
+@pytest.mark.parametrize("status", ["PENDING", "PROCESSING"])
+def test_restore_leaves_a_workspace_with_a_migration_in_progress(status):
+    """Its export is still running: neither its run nor its history change,
+    while the other workspaces selected are restored."""
+    busy = WorkspaceFactory()
+    history = MigrationRunFactory(workspace=busy, status="FAILURE")
+    running = MigrationRunFactory(workspace=busy, status=status)
+    other = MigrationRunFactory(status="FAILURE")
+
+    _, logs = _restore(busy, other.workspace)
+
+    history.refresh_from_db()
+    running.refresh_from_db()
+    other.refresh_from_db()
+    assert (history.status, running.status) == ("FAILURE", status)
+    assert other.status == MigrationRun.Status.CLEARED
+    restored = next(log for log in logs if log["event"] == "workspaces_restored")
+    assert restored["skipped_in_progress"] == [str(busy.id)]
 
 
 def test_workspace_changelist_renders_with_a_run():

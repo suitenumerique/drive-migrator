@@ -1,0 +1,21 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<p>
+  These workspaces will count as never migrated: their finished migrations
+  are hidden, kept as history, and their users can migrate them anew from
+  scratch. Files already migrated stay on their destination.
+</p>
+<ul>
+  {% for workspace in queryset %}<li>{{ workspace.title }}</li>{% endfor %}
+</ul>
+<form method="post">
+  {% csrf_token %}
+  {% for workspace in queryset %}
+  <input type="hidden" name="{{ action_checkbox_name }}" value="{{ workspace.pk }}" />
+  {% endfor %}
+  <input type="hidden" name="action" value="restore" />
+  <input type="hidden" name="post" value="yes" />
+  <input type="submit" value="Yes, restore" />
+  <a href="" class="button cancel-link">No, go back</a>
+</form>
+{% endblock %}

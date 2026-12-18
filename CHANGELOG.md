@@ -15,6 +15,7 @@ and this project adheres to
 - ✨(backend) show the migration runs in the admin #369
 - ✨(backend) read the migration runs in the workspace API #371
 - ✨(backend) read the migration runs in the workspace admin #372
+- ✨(backend) restore a workspace from the admin to migrate it anew
 
 ### Changed
 

@@ -4,7 +4,7 @@ import csv
 import re
 
 from django import forms
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.contrib.auth import admin as auth_admin
 from django.core.exceptions import PermissionDenied
 from django.db.models import F, OuterRef, Subquery
@@ -13,10 +13,13 @@ from django.http import (
     HttpResponse,
     StreamingHttpResponse,
 )
+from django.template.response import TemplateResponse
 from django.urls import path, reverse
+from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 from django.utils.translation import gettext_lazy as _
 
+import structlog
 from django_celery_results.admin import TaskResultAdmin
 from django_celery_results.models import TaskResult
 
@@ -35,6 +38,8 @@ from .models import (
     outer_runs_by_relevance,
     prefetch_migration_runs_by_relevance,
 )
+
+logger = structlog.get_logger(__name__)
 
 
 class TokenAdminInline(admin.TabularInline):
@@ -354,7 +359,57 @@ class WorkspaceAdmin(admin.ModelAdmin):
             kwargs["widget"] = IntegrityTrackingSelect
         return super().formfield_for_dbfield(db_field, request, **kwargs)
 
-    actions = ["export_as_csv"]
+    actions = ["export_as_csv", "restore"]
+
+    def restore(self, request, queryset):
+        """Clear the finished runs of the workspaces, so that their users can
+        migrate them anew from scratch. A workspace with a run in progress is
+        left as is: its export is still running.
+
+        Asks first: nothing in the admin undoes it.
+        """
+        if request.POST.get("post") != "yes":
+            return TemplateResponse(
+                request,
+                "admin/workspace_restore_confirmation.html",
+                {
+                    **self.admin_site.each_context(request),
+                    "title": "Restore to migrate anew from scratch",
+                    "queryset": queryset,
+                    "action_checkbox_name": admin.helpers.ACTION_CHECKBOX_NAME,
+                },
+            )
+        busy = set(
+            MigrationRun.objects.in_progress()
+            .filter(workspace__in=queryset)
+            .values_list("workspace_id", flat=True)
+        )
+        restored = list(queryset.exclude(id__in=busy).values_list("id", flat=True))
+        # Cleared runs are hidden from their workspace and kept as history.
+        cleared = MigrationRun.objects.filter(
+            workspace__in=restored,
+            status__in=[MigrationRun.Status.SUCCESS, MigrationRun.Status.FAILURE],
+        ).update(status=MigrationRun.Status.CLEARED, updated_at=timezone.now())
+        logger.info(
+            "workspaces_restored",
+            admin_user_id=str(request.user.id),
+            workspace_ids=[str(pk) for pk in restored],
+            runs_cleared=cleared,
+            skipped_in_progress=[str(pk) for pk in busy],
+        )
+        self.message_user(
+            request,
+            f"{len(restored)} workspace(s) restored ({cleared} run(s) cleared).",
+        )
+        if busy:
+            self.message_user(
+                request,
+                f"{len(busy)} workspace(s) left as is: a migration is in progress.",
+                messages.WARNING,
+            )
+        return None
+
+    restore.short_description = "Restore to migrate anew from scratch"
 
     @admin.display(description="User email", ordering="current_run_user_email")
     def get_migration_user_email(self, obj):
