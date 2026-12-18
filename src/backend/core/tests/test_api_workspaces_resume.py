@@ -30,6 +30,14 @@ def fixture_queued_tasks(monkeypatch, settings):
     return queued
 
 
+@pytest.fixture(autouse=True)
+def resume_enabled():
+    """Off until enabled in the admin."""
+    FeatureFlag.objects.filter(name=FeatureFlag.Name.RESUME_FAILED_MIGRATIONS).update(
+        is_active=True
+    )
+
+
 @pytest.fixture(name="user")
 def fixture_user():
     return factories.UserFactory()
@@ -127,4 +135,18 @@ def test_resume_is_left_to_the_user_of_the_failed_run(queued_tasks, user, worksp
     response = _resume(user, workspace)
 
     assert response.json()["error_name"] == "WorkspaceNotResumable"
+    assert not queued_tasks
+
+
+def test_resume_is_off_until_its_flag_is_enabled(queued_tasks, user, workspace):
+    FeatureFlag.objects.filter(name=FeatureFlag.Name.RESUME_FAILED_MIGRATIONS).update(
+        is_active=False
+    )
+    factories.MigrationRunFactory(
+        workspace=workspace, status=MigrationRun.Status.FAILURE, user=user
+    )
+
+    response = _resume(user, workspace)
+
+    assert response.json()["error_name"] == "FeatureNotEnabled"
     assert not queued_tasks

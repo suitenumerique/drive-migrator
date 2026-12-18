@@ -1,7 +1,8 @@
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from core.models import Workspace
+from core.models import FeatureFlag, MigrationRun, Token, Workspace
+from core.utils import is_feature
 
 
 class WorkspaceIntegritySerializer(serializers.Serializer):  # pylint: disable=abstract-method
@@ -32,6 +33,7 @@ class WorkspaceSerializer(serializers.ModelSerializer):
     is_truncated = serializers.BooleanField(source="run_is_truncated", read_only=True)
     integrity = serializers.SerializerMethodField()
     is_resumable = serializers.SerializerMethodField()
+    resume_blocker = serializers.SerializerMethodField()
 
     class Meta:
         model = Workspace
@@ -46,12 +48,44 @@ class WorkspaceSerializer(serializers.ModelSerializer):
             "is_truncated",
             "integrity",
             "is_resumable",
+            "resume_blocker",
         ]
 
+    def _resume_enabled(self, user) -> bool:
+        # Read once for the whole list, and only when a migration failed.
+        if "resume_enabled" not in self.context:
+            self.context["resume_enabled"] = is_feature(
+                FeatureFlag.Name.RESUME_FAILED_MIGRATIONS, user
+            )
+        return self.context["resume_enabled"]
+
     def get_is_resumable(self, obj) -> bool:
-        """Whether the requesting user may resume the failed migration."""
+        """Whether the requesting user may resume, or restart, the failed
+        migration."""
         request = self.context.get("request")
-        return request is not None and obj.resumable_run(request.user) is not None
+        if request is None or obj.resumable_run(request.user) is None:
+            return False
+        return self._resume_enabled(request.user)
+
+    @extend_schema_field(
+        serializers.ChoiceField(choices=["not_drive", "other_user"], allow_null=True)
+    )
+    def get_resume_blocker(self, obj) -> str | None:
+        """Why the requesting user may not resume the failed migration, None
+        when there is none, or when resumption is off."""
+        request = self.context.get("request")
+        run = obj.current_migration_run()
+        if (
+            request is None
+            or run is None
+            or run.status != MigrationRun.Status.FAILURE
+            or obj.resumable_run(request.user) is not None
+            or not self._resume_enabled(request.user)
+        ):
+            return None
+        if run.destination != Token.Backend.DRIVE:
+            return "not_drive"
+        return "other_user"
 
     @extend_schema_field(WorkspaceIntegritySerializer(allow_null=True))
     def get_integrity(self, obj):

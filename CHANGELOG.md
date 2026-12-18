@@ -17,6 +17,7 @@ and this project adheres to
 - ✨(backend) read the migration runs in the workspace admin #372
 - ✨(backend) restore a workspace from the admin to migrate it anew
 - ✨(backend) resume a failed Drive migration where it stopped
+- 🚩(backend) put resuming a failed migration behind a feature flag
 
 ### Changed
 

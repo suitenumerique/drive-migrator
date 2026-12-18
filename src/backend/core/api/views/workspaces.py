@@ -92,15 +92,7 @@ class WorkspacesViewset(viewsets.ReadOnlyModelViewSet):  # pylint: disable=too-m
     def resume(self, request, *args, **kwargs):
         """Resume the failed Drive migration of the workspace where it stopped."""
         user = request.user
-        if not is_feature(FeatureFlag.Name.ALLOW_NEW_TASKS, user):
-            raise APIException("FeatureNotEnabled")
-        workspace = self.get_object()
-        failed = workspace.resumable_run(user)
-        if failed is None:
-            raise APIException("WorkspaceNotResumable")
-        WorkspacesProcessAPIView().validation(
-            user, {str(workspace.id): [failed.destination]}, [workspace]
-        )
+        workspace, failed = self._failed_run_to_relaunch(user)
         try:
             # Forced: the workspace may have been migrated before this failure.
             run = start_migration_run(
@@ -118,6 +110,24 @@ class WorkspacesViewset(viewsets.ReadOnlyModelViewSet):  # pylint: disable=too-m
         )
         posthog_capture("migration_resumed", user, run=run)
         return Response()
+
+    def _failed_run_to_relaunch(self, user):
+        """The workspace and its failed Drive run user may relaunch, after the
+        checks of a launch. Raises when there is none."""
+        for flag in (
+            FeatureFlag.Name.ALLOW_NEW_TASKS,
+            FeatureFlag.Name.RESUME_FAILED_MIGRATIONS,
+        ):
+            if not is_feature(flag, user):
+                raise APIException("FeatureNotEnabled")
+        workspace = self.get_object()
+        failed = workspace.resumable_run(user)
+        if failed is None:
+            raise APIException("WorkspaceNotResumable")
+        WorkspacesProcessAPIView().validation(
+            user, {str(workspace.id): [failed.destination]}, [workspace]
+        )
+        return workspace, failed
 
     @action(detail=True)
     def download_archive(self, request, *args, **kwargs):

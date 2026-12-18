@@ -1094,6 +1094,7 @@ class FeatureFlag(models.Model):
         AUTO_VALIDATE_NEW_USERS = "auto-validate-new-users"
         FILE_INTEGRITY_TRACKING = "file-integrity-tracking"
         ADMIN_REPORTING = "admin-reporting"
+        RESUME_FAILED_MIGRATIONS = "resume-failed-migrations"
 
     name = models.CharField(
         max_length=32,

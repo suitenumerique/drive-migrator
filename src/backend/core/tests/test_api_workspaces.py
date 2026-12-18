@@ -7,7 +7,7 @@ from django_celery_results.models import TaskResult
 from rest_framework.test import APIClient
 
 from core import factories
-from core.models import ExtraTaskInfo, MigrationRun
+from core.models import ExtraTaskInfo, FeatureFlag, MigrationRun
 
 pytestmark = pytest.mark.django_db
 
@@ -367,8 +367,13 @@ def test_download_archive_reads_the_archive_run(monkeypatch):
     assert signed == ["workspace.zip"]
 
 
-def test_a_failed_drive_migration_is_resumable_by_its_user_only():
-    """The Drive folder of a failed run is not shared with the other users."""
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_failed_drive_migration_is_resumable_by_its_user_only(enabled):
+    """The Drive folder of a failed run is not shared with the other users. The
+    resumption is off until its flag is enabled."""
+    FeatureFlag.objects.filter(name=FeatureFlag.Name.RESUME_FAILED_MIGRATIONS).update(
+        is_active=enabled
+    )
     starter, other = factories.UserFactory(), factories.UserFactory()
     workspace = factories.WorkspaceFactory()
     factories.MigrationRunFactory(
@@ -383,5 +388,51 @@ def test_a_failed_drive_migration_is_resumable_by_its_user_only():
             "is_resumable"
         ]
 
-    assert is_resumable(starter) is True
+    assert is_resumable(starter) is enabled
     assert is_resumable(other) is False
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize(
+    ("destination", "by_starter", "blocker"),
+    [
+        ("drive", True, None),
+        ("drive", False, "other_user"),
+        ("archive", True, "not_drive"),
+    ],
+)
+def test_why_a_failed_migration_is_not_resumable(
+    enabled, destination, by_starter, blocker
+):
+    """Tells the dashboard why it greys out the resume button, once the
+    resumption is on."""
+    FeatureFlag.objects.filter(name=FeatureFlag.Name.RESUME_FAILED_MIGRATIONS).update(
+        is_active=enabled
+    )
+    starter = factories.UserFactory()
+    user = starter if by_starter else factories.UserFactory()
+    workspace = factories.WorkspaceFactory()
+    factories.MigrationRunFactory(
+        workspace=workspace,
+        status=MigrationRun.Status.FAILURE,
+        destination=destination,
+        user=starter,
+    )
+    user.workspaces.add(workspace)
+    client = APIClient()
+    client.force_login(user)
+
+    response = client.get(f"/api/v1.0/workspaces/{workspace.id}/")
+
+    assert response.json()["resume_blocker"] == (blocker if enabled else None)
+
+
+def test_a_migration_not_failed_has_no_resume_blocker():
+    run = factories.MigrationRunFactory(status=MigrationRun.Status.SUCCESS)
+    run.user.workspaces.add(run.workspace)
+    client = APIClient()
+    client.force_login(run.user)
+
+    response = client.get(f"/api/v1.0/workspaces/{run.workspace_id}/")
+
+    assert response.json()["resume_blocker"] is None
