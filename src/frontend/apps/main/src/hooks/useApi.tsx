@@ -80,6 +80,7 @@ export const useApi = () => {
         // t('api_errors.SourceUnavailable')
         // t('api_errors.WorkspaceNotResumable')
         // t('api_errors.FeatureNotEnabled')
+        // t('api_errors.NotMigrationLauncher')
         const errorMessage = t('api_errors.' + errorName);
         const relogin = reloginRedirect(errorName);
         if (relogin) {

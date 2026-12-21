@@ -85,7 +85,8 @@
       "Connectés au migrateur : {{connected}} sur {{managers}}": "Connected to the migrator: {{connected}} of {{managers}}",
       "api_errors.WorkspaceNotResumable": "This migration cannot be resumed.",
       "api_errors.WorkspaceAlreadyExporting": "A migration of this space is already in progress",
-      "api_errors.FeatureNotEnabled": "This feature is not enabled for your account."
+      "api_errors.FeatureNotEnabled": "This feature is not enabled for your account.",
+      "api_errors.NotMigrationLauncher": "Only the person who launched this migration can download its files."
     }
   },
   "fr": {
@@ -185,6 +186,7 @@
       "Recommencer depuis le début": "Recommencer depuis le début",
       "Recommencer depuis le début envoie à nouveau tous les fichiers dans un nouveau dossier : le dossier de la migration échouée reste dans Fichiers.": "Recommencer depuis le début envoie à nouveau tous les fichiers dans un nouveau dossier : le dossier de la migration échouée reste dans Fichiers.",
       "api_errors.FeatureNotEnabled": "Cette fonctionnalité n'est pas activée pour votre compte.",
+      "api_errors.NotMigrationLauncher": "Seule la personne qui a lancé cette migration peut télécharger ses fichiers.",
       "Seule une migration vers Fichiers peut être reprise.": "Seule une migration vers Fichiers peut être reprise.",
       "Seule la personne qui a lancé la migration peut la reprendre.": "Seule la personne qui a lancé la migration peut la reprendre."
     }
