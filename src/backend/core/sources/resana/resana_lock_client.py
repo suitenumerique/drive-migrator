@@ -24,7 +24,6 @@ struct_logger = structlog.get_logger(__name__)
 _REQUEST_TIMEOUT = 30
 _DOWNLOAD_TIMEOUT = 60
 _CHUNK_SIZE = 8192
-_FILE_PAGE_SIZE = 500
 
 
 class ResanaLockError(Exception):
@@ -70,6 +69,11 @@ def _lists_of_files(container: dict) -> list:
         if isinstance(value, list):
             raws.extend(value)
     return raws
+
+
+def _is_file_entry(raw) -> bool:
+    """getPerimeterElements lists the subfolders next to the files at offset 0."""
+    return isinstance(raw, dict) and raw.get("type") in (None, "file")
 
 
 def _information_item(raw: dict) -> dict | None:
@@ -374,16 +378,17 @@ class ResanaLockClient:
         getPerimeterElements answers `tabInformation` and reads only
         `perimetreId`, `dossierId` and `offset`: under other names it returns
         `[]` even when the folder has files.
-        Pages of up to 500 are followed until an empty page. A short page is
-        not enough: the portal may cap below 500 and still honor offset. A
-        page whose ids were already returned means the portal ignored the
-        offset. If the first page is empty, fall back to the PHP GED listing
+        The portal answers 20 files per call and reads `offset` as a number of
+        files, so the offset moves by the files of `tabInformation` received,
+        readable or not, until a page sends none. A page already returned
+        means the portal ignored the offset. If the first page is empty, fall back to the PHP GED listing
         (listeActualitesPerimetre), which animators use to see locked files.
         """
         folder_id = str(folder_id)
         listed = []
         seen = set()
         offset = 0
+        previous_files = None
         while True:
             payload = self._post_file_listing(
                 f"{self.base_url}/public/information/getPerimeterElements",
@@ -394,13 +399,22 @@ class ResanaLockClient:
                 raise ResanaLockError(
                     f"Unsuccessful response from getPerimeterElements: {payload!r}"
                 )
-            page = _collect_informations(payload)
+            tab = payload.get("tabInformation")
+            files = (
+                [raw for raw in tab if _is_file_entry(raw)]
+                if isinstance(tab, list)
+                else []
+            )
+            page = _collect_informations({**payload, "tabInformation": files})
             page_ids = [item["id"] for item in page]
-            if page_ids and set(page_ids) <= seen:
+            if (page_ids and set(page_ids) <= seen) or (
+                files and files == previous_files
+            ):
                 raise ResanaLockError(
                     f"getPerimeterElements repeated a page at offset {offset}"
                 )
-            if not page:
+            previous_files = files
+            if not page and not files:
                 if offset == 0:
                     return self._list_files_from_actualites(slug, folder_id)
                 return listed
@@ -409,7 +423,8 @@ class ResanaLockClient:
                     continue
                 seen.add(item["id"])
                 listed.append(item)
-            offset += _FILE_PAGE_SIZE
+            # The portal counts every file it sent, readable or not.
+            offset += len(files) or len(page)
 
     def _list_files_from_actualites(self, slug: str, folder_id: str) -> list[dict]:
         """List files the way the PHP GED folder view does."""

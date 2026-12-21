@@ -3,6 +3,7 @@
 Same auth setup as ResanaMembersClient: the interstis_access/PHPSESSID cookies and the
 X-CSRF-TOKEN header come from ResanaTokenManager, not from decoding the JWT or scraping HTML.
 """
+# pylint: disable=too-many-lines
 
 from unittest.mock import MagicMock
 from unittest.mock import call as mock_call
@@ -509,62 +510,107 @@ def test_list_files_calls_get_perimeter_elements():
     assert client.session.post.call_count == 2
 
 
-def test_list_files_concatenates_full_pages():
-    """A full page is followed by the next offset until an empty page."""
-    client = _make_client()
+def _portal_listing(total):
+    """Answer like the portal: 20 files from `offset`, whatever the limit."""
 
     def _post(_url, **kwargs):
         offset = int(kwargs["data"]["offset"])
         response = MagicMock()
-        if offset == 0:
-            response.json.return_value = _page(0, 500)
-        elif offset == 500:
-            response.json.return_value = _page(500, 1)
-        else:
-            response.json.return_value = {"tabInformation": []}
+        response.json.return_value = _page(offset, max(0, min(20, total - offset)))
         response.raise_for_status = MagicMock()
         return response
 
-    client.session.post.side_effect = _post
-
-    listed = client.list_files(SLUG, "12677637")
-
-    assert [item["id"] for item in listed] == [str(file_id) for file_id in range(501)]
-    assert client.session.post.call_count == 3
+    return _post
 
 
-def test_list_files_keeps_a_short_page_when_offset_still_works():
-    """A page shorter than 500 is not the end if a later page still has files."""
+def test_list_files_moves_the_offset_by_the_files_received():
+    """45 files come in pages of 20, 20 and 5, then an empty page ends."""
     client = _make_client()
-
-    def _post(_url, **kwargs):
-        offset = int(kwargs["data"]["offset"])
-        response = MagicMock()
-        if offset == 0:
-            response.json.return_value = _page(0, 100)
-        elif offset == 500:
-            response.json.return_value = _page(500, 2)
-        else:
-            response.json.return_value = {"tabInformation": []}
-        response.raise_for_status = MagicMock()
-        return response
-
-    client.session.post.side_effect = _post
+    client.session.post.side_effect = _portal_listing(45)
 
     listed = client.list_files(SLUG, "12677637")
 
-    assert [item["id"] for item in listed] == [
-        *[str(file_id) for file_id in range(100)],
-        "500",
-        "501",
-    ]
-    assert client.session.post.call_count == 3
+    assert [item["id"] for item in listed] == [str(file_id) for file_id in range(45)]
+    assert [
+        call.kwargs["data"]["offset"] for call in client.session.post.call_args_list
+    ] == ["0", "20", "40", "45"]
+
+
+def test_list_files_skips_the_subfolders_of_the_first_page():
+    """Subfolders listed at offset 0 are neither files nor counted in the offset."""
+    client = _make_client()
+    client.session.post.side_effect = _post_pages(
+        {
+            "tabInformation": [
+                {"id": 900, "name": "sub", "type": "folder"},
+                {"id": 1, "name": "a.odt", "type": "file"},
+            ]
+        }
+    )
+
+    listed = client.list_files(SLUG, "12677637")
+
+    assert [item["id"] for item in listed] == ["1"]
+    assert client.session.post.call_args_list[1].kwargs["data"]["offset"] == "1"
+
+
+def test_list_files_counts_a_file_listed_under_two_keys_once():
+    """Only tabInformation moves the offset: the portal pages on it."""
+    client = _make_client()
+    client.session.post.side_effect = _post_pages(
+        {
+            "tabInformation": [{"id": 1, "name": "a.odt"}],
+            "informations": [{"id": 1, "name": "a.odt"}],
+        }
+    )
+
+    assert [item["id"] for item in client.list_files(SLUG, "12677637")] == ["1"]
+    assert client.session.post.call_args_list[1].kwargs["data"]["offset"] == "1"
+
+
+def test_list_files_goes_on_after_a_page_it_cannot_read():
+    """A page of files without id is not the end of the folder."""
+    client = _make_client()
+    client.session.post.side_effect = _post_pages(
+        {"tabInformation": [{"name": "no id"}]},
+        {"tabInformation": [{"id": 5, "name": "b.odt"}]},
+    )
+
+    assert [item["id"] for item in client.list_files(SLUG, "12677637")] == ["5"]
+    assert [
+        call.kwargs["data"]["offset"] for call in client.session.post.call_args_list
+    ] == ["0", "1", "2"]
+
+
+def test_list_files_raises_when_an_unreadable_page_is_repeated():
+    """An ignored offset must not loop on a page of files without id."""
+    client = _make_client()
+    client.session.post.return_value.json.return_value = {
+        "tabInformation": [{"name": "no id"}]
+    }
+
+    with pytest.raises(ResanaLockError, match="repeated a page"):
+        client.list_files(SLUG, "12677637")
+
+
+def test_list_files_falls_back_when_the_first_page_has_only_subfolders():
+    """A folder whose first page lists only subfolders uses the actualites listing."""
+    client = _make_client()
+    client.session.post.side_effect = _post_pages(
+        {"tabInformation": [{"id": 900, "name": "sub", "type": "folder"}]},
+        {"tabInformation": [{"id": 7, "name": "c.odt", "type": "document"}]},
+    )
+
+    assert [item["id"] for item in client.list_files(SLUG, "12677637")] == ["7"]
+    assert client.session.post.call_args_list[1].args == (
+        f"{BASE_URL}/public/information/listeActualitesPerimetre",
+    )
 
 
 def test_list_files_raises_when_a_page_is_repeated():
     """An offset the portal ignores must not loop or drop the rest of the files."""
     client = _make_client()
-    client.session.post.return_value.json.return_value = _page(0, 500)
+    client.session.post.return_value.json.return_value = _page(0, 20)
 
     with pytest.raises(ResanaLockError, match="repeated a page"):
         client.list_files(SLUG, "12677637")
