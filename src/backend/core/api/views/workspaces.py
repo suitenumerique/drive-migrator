@@ -161,9 +161,26 @@ class WorkspacesViewset(viewsets.ReadOnlyModelViewSet):  # pylint: disable=too-m
         )
         return workspace, failed
 
+    def _latest_run_of_request_user(self, destination, workspace=None):
+        """The workspace's latest run to destination, refused to anyone but
+        the user who launched it: the other animators share the workspace,
+        not its exported files."""
+        workspace = workspace or self.get_object()
+        run = workspace.latest_migration_run(destination)
+        if run is not None and run.user_id != self.request.user.id:
+            logger.warning(
+                "download_refused_not_run_user",
+                workspace_id=str(workspace.id),
+                run_id=run.id,
+                destination=destination,
+                user_id=str(self.request.user.id),
+            )
+            raise APIException("NotMigrationLauncher")
+        return run
+
     @action(detail=True)
     def download_archive(self, request, *args, **kwargs):
-        run = self.get_object().latest_migration_run("archive")
+        run = self._latest_run_of_request_user("archive")
         if run is None or not run.destination_metadata.get(ARCHIVE_S3_KEY):
             raise NotFound("This workspace has no archive.")
         return Response({"url": ArchiveManager().get_download_url(run)})
@@ -188,7 +205,7 @@ class WorkspacesViewset(viewsets.ReadOnlyModelViewSet):  # pylint: disable=too-m
         except ValueError as error:
             raise ValidationError({"destination": str(error)}) from error
         url = RejectedFilesArchive.get_download_url(
-            workspace.latest_migration_run(destination.name)
+            self._latest_run_of_request_user(destination.name, workspace)
         )
         if url is None:
             raise NotFound("This destination refused no file in the last migration.")

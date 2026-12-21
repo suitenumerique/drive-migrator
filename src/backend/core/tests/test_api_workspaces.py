@@ -42,12 +42,12 @@ def test_download_archive_other_user_workspace_not_found():
 
 def test_download_archive_authenticated_owner():
     """The owning authenticated user gets a presigned download URL."""
-    user = factories.UserFactory()
-    workspace = factories.MigrationRunFactory(
+    run = factories.MigrationRunFactory(
         destination="archive",
         status="SUCCESS",
         destination_metadata={"s3_key": "ws.zip"},
-    ).workspace
+    )
+    user, workspace = run.user, run.workspace
     user.workspaces.add(workspace)
     client = APIClient()
     client.force_login(user)
@@ -74,8 +74,8 @@ def _rejected_files_url(workspace, destination="drive"):
     )
 
 
-def _owner_client(workspace):
-    user = factories.UserFactory()
+def _owner_client(workspace, user=None):
+    user = user or factories.UserFactory()
     user.workspaces.add(workspace)
     client = APIClient()
     client.force_login(user)
@@ -119,9 +119,11 @@ def test_download_rejected_files_requires_a_known_destination(query):
 
 def test_download_rejected_files_not_found_without_zip():
     """No URL when the destination refused nothing in the last run."""
-    workspace = factories.MigrationRunFactory(status="SUCCESS").workspace
+    run = factories.MigrationRunFactory(status="SUCCESS")
 
-    response = _owner_client(workspace).get(_rejected_files_url(workspace))
+    response = _owner_client(run.workspace, run.user).get(
+        _rejected_files_url(run.workspace)
+    )
 
     assert response.status_code == 404
 
@@ -129,7 +131,7 @@ def test_download_rejected_files_not_found_without_zip():
 def test_download_rejected_files_authenticated_owner():
     """The owner gets a presigned URL of the destination's zip."""
     workspace = factories.WorkspaceFactory()
-    factories.MigrationRunFactory(
+    run = factories.MigrationRunFactory(
         workspace=workspace,
         status="SUCCESS",
         destination_metadata={"rejected_files_s3_key": "ws.zip"},
@@ -139,11 +141,46 @@ def test_download_rejected_files_authenticated_owner():
         "core.processing.rejected_files.ArchiveManager.get_presigned_url",
         return_value="http://s3.example.com/ws.zip?token=abc",
     ) as get_presigned_url:
-        response = _owner_client(workspace).get(_rejected_files_url(workspace))
+        response = _owner_client(workspace, run.user).get(
+            _rejected_files_url(workspace)
+        )
 
     assert response.status_code == 200
     assert response.json() == {"url": "http://s3.example.com/ws.zip?token=abc"}
     get_presigned_url.assert_called_once_with("ws.zip")
+
+
+@pytest.mark.parametrize(
+    "destination, metadata, url",
+    [
+        ("archive", {"s3_key": "ws.zip"}, "download_archive/"),
+        ("drive", {"rejected_files_s3_key": "ws.zip"}, None),
+    ],
+)
+def test_download_refused_to_another_user_of_the_workspace(
+    destination, metadata, url, monkeypatch
+):
+    """Another animator linked to the workspace can't download the files of a
+    migration someone else launched, and is told why."""
+    run = factories.MigrationRunFactory(
+        destination=destination, status="SUCCESS", destination_metadata=metadata
+    )
+    signed = []
+    monkeypatch.setattr(
+        "core.processing.folder_helper.ArchiveManager.get_presigned_url",
+        lambda _self, s3_key: signed.append(s3_key) or "http://s3/ws.zip",
+    )
+    path = (
+        f"/api/v1.0/workspaces/{run.workspace_id}/{url}"
+        if url
+        else _rejected_files_url(run.workspace, destination)
+    )
+
+    response = _owner_client(run.workspace).get(path)
+
+    assert response.status_code == 403
+    assert response.json() == {"error_name": "NotMigrationLauncher"}
+    assert not signed
 
 
 # ---------------------------------------------------------------------------
@@ -339,7 +376,7 @@ def test_download_archive_not_found_without_an_archive(run_kwargs):
     """No archive run, or one that uploaded no zip: 404, not a server error."""
     run = factories.MigrationRunFactory(**run_kwargs)
 
-    response = _owner_client(run.workspace).get(
+    response = _owner_client(run.workspace, run.user).get(
         f"/api/v1.0/workspaces/{run.workspace_id}/download_archive/"
     )
 
@@ -359,7 +396,7 @@ def test_download_archive_reads_the_archive_run(monkeypatch):
         lambda _self, s3_key: signed.append(s3_key) or "http://s3/workspace.zip",
     )
 
-    response = _owner_client(run.workspace).get(
+    response = _owner_client(run.workspace, run.user).get(
         f"/api/v1.0/workspaces/{run.workspace_id}/download_archive/"
     )
 

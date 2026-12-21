@@ -13,6 +13,7 @@ and this project adheres to
 - permission on WorkspacesProcessAPIView: is_authenticated #383
 - backend: stop the animator sync from storing Resana organizations twice #389
 - backend: list every restricted Resana file, 20 per portal page
+- backend: only the migration launcher can download its archives
 
 ## [v0.19.0] - 2026-12-18
 
