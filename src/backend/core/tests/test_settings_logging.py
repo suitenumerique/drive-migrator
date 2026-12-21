@@ -223,7 +223,7 @@ def test_logging_request_user(client, console_logs):
     user = factories.UserFactory()
     client.force_login(user)
 
-    client.get("/api/v1.0/users/", HTTP_X_REQUEST_ID="front-42")
+    client.get("/api/v1.0/users/me/", HTTP_X_REQUEST_ID="front-42")
 
     assert console_logs[-1] == {
         "event": "request_finished",
@@ -231,7 +231,7 @@ def test_logging_request_user(client, console_logs):
         "logger": "django_structlog.middlewares.request",
         "code": 200,
         "duration_ms": ANY,
-        "request": "GET /api/v1.0/users/",
+        "request": "GET /api/v1.0/users/me/",
         "request_id": "front-42",
         "user_id": str(user.pk),
     }
@@ -245,10 +245,10 @@ def test_logging_request_exception(client, console_logs):
     client.force_login(user)
 
     with patch(
-        "core.api.viewsets.UserViewSet.get_queryset",
+        "core.api.serializers.UserSerializer.to_representation",
         side_effect=ValueError("unknown user"),
     ):
-        client.get("/api/v1.0/users/", HTTP_X_REQUEST_ID="front-42")
+        client.get("/api/v1.0/users/me/", HTTP_X_REQUEST_ID="front-42")
 
     assert console_logs[1:] == [
         {
@@ -257,7 +257,7 @@ def test_logging_request_exception(client, console_logs):
             "logger": "django_structlog.middlewares.request",
             "code": 500,
             "exception": ANY,
-            "request": "GET /api/v1.0/users/",
+            "request": "GET /api/v1.0/users/me/",
             "request_id": "front-42",
             "user_id": str(user.pk),
         },

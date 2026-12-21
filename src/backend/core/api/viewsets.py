@@ -1,6 +1,5 @@
 from rest_framework import (
     decorators,
-    mixins,
     pagination,
     viewsets,
 )
@@ -19,9 +18,7 @@ class Pagination(pagination.PageNumberPagination):
     page_size_query_param = "page_size"
 
 
-class UserViewSet(
-    mixins.UpdateModelMixin, viewsets.GenericViewSet, mixins.ListModelMixin
-):
+class UserViewSet(viewsets.GenericViewSet):
     """User ViewSet"""
 
     permission_classes = [permissions.IsSelf]

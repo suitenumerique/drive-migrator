@@ -17,6 +17,7 @@ and this project adheres to
 - frontend: tell why a download of someone else's archive is refused
 - backend: require a signed-in user on every API view by default
 - backend: restrict the Resana email mapping route to staff
+- backend: keep only users/me on the users API
 
 ## [v0.19.0] - 2026-12-18
 
