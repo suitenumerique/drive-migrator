@@ -1,5 +1,6 @@
 from django.conf import settings
 
+from rest_framework.permissions import IsAdminUser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -8,6 +9,8 @@ from ...destinations.resana.resana_backend import ResanaBackend
 
 class ResanaEmailMappingApiView(APIView):
     """Test route for email mapping."""
+
+    permission_classes = [IsAdminUser]
 
     def get(self, request):
         email = request.GET["email"]

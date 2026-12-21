@@ -16,6 +16,7 @@ and this project adheres to
 - backend: only the migration launcher can download its archives
 - frontend: tell why a download of someone else's archive is refused
 - backend: require a signed-in user on every API view by default
+- backend: restrict the Resana email mapping route to staff
 
 ## [v0.19.0] - 2026-12-18
 
