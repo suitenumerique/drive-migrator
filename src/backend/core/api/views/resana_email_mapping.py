@@ -1,5 +1,6 @@
 from django.conf import settings
 
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAdminUser
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -13,7 +14,9 @@ class ResanaEmailMappingApiView(APIView):
     permission_classes = [IsAdminUser]
 
     def get(self, request):
-        email = request.GET["email"]
+        email = request.query_params.get("email")
+        if not email:
+            raise ValidationError({"email": "This query parameter is required."})
         backend = ResanaBackend()
         mapping = backend.get_mapping_from_email(email)
         return Response(

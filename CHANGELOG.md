@@ -18,6 +18,7 @@ and this project adheres to
 - backend: require a signed-in user on every API view by default
 - backend: restrict the Resana email mapping route to staff
 - backend: keep only users/me on the users API
+- backend: answer 400 when the email mapping route has no email
 
 ## [v0.19.0] - 2026-12-18
 

@@ -41,3 +41,14 @@ def test_resana_email_mapping_is_staff_only(is_staff, expected):
     )
 
     assert response.status_code == expected
+
+
+def test_resana_email_mapping_without_email_is_a_bad_request():
+    """A missing email answers 400, not a server error."""
+    client = APIClient()
+    client.force_login(factories.UserFactory(is_staff=True))
+
+    response = client.get("/api/v1.0/super-secret-resana-email-mapping")
+
+    assert response.status_code == 400
+    assert response.json() == {"email": "This query parameter is required."}
