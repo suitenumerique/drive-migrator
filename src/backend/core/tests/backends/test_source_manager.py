@@ -12,7 +12,7 @@ from core.backends.source import (
     SourceWorkspace,
 )
 from core.factories import OrganizationFactory, UserFactory
-from core.models import Workspace
+from core.models import Organization, Workspace
 
 
 class _FakeSource(AbstractSourceBackend):
@@ -96,12 +96,7 @@ class _OrgSource(AbstractSourceBackend):
 
     def get_workspaces(self, user):
         return [
-            SourceWorkspace(
-                id="ws-org",
-                title="With org",
-                organization_id="12",
-                organization_name="Mairie",
-            ),
+            SourceWorkspace(id="ws-org", title="With org"),
             SourceWorkspace(id="ws-plain", title="Plain"),
         ]
 
@@ -117,27 +112,18 @@ ORG_SOURCE_PATH = f"{_OrgSource.__module__}._OrgSource"
 
 @pytest.mark.django_db
 @override_settings(SOURCE_BACKEND=ORG_SOURCE_PATH)
-def test_synchronize_creates_the_organization_when_the_source_names_it():
-    """A named organization is created and linked. A workspace without one stays free."""
-    user = UserFactory()
-    SourceManager().synchronize(user)
+def test_synchronize_creates_no_organization():
+    """Only the org sync stores organizations: a second row would duplicate it."""
+    SourceManager().synchronize(UserFactory())
 
-    attached = Workspace.objects.get(source_id="ws-org")
-    assert attached.organization.source_id == "12"
-    assert attached.organization.name == "Mairie"
-    assert Workspace.objects.get(source_id="ws-plain").organization is None
-
-    attached.organization.name = "Ancien"
-    attached.organization.save()
-    SourceManager().synchronize(user)
-    attached.organization.refresh_from_db()
-    assert attached.organization.name == "Mairie"
+    assert not Organization.objects.exists()
+    assert Workspace.objects.get(source_id="ws-org").organization is None
 
 
 @pytest.mark.django_db
 @override_settings(SOURCE_BACKEND=ORG_SOURCE_PATH)
 def test_synchronize_keeps_the_organization_set_by_the_org_sync():
-    """A GED organization id does not replace a link stored from the portal."""
+    """The animator sync leaves the link stored by the org sync."""
     user = UserFactory()
     portal_organization = OrganizationFactory(source_id="42", portal_id="42")
     workspace = Workspace.objects.create(

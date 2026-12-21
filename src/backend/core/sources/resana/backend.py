@@ -298,14 +298,11 @@ class ResanaSourceBackend(AbstractSourceBackend):
                     continue
             elif ws["uuid"] not in manager_uuids:
                 continue
-            organization_id, organization_name = _shared_organization(ws)
             workspaces.append(
                 SourceWorkspace(
                     id=ws["uuid"],
                     title=name,
                     raw_data=ws,
-                    organization_id=organization_id,
-                    organization_name=organization_name,
                     portal_id=slug_by_uuid.get(ws["uuid"]),
                 )
             )
@@ -358,11 +355,11 @@ class ResanaSourceBackend(AbstractSourceBackend):
     ) -> list[SourceWorkspace]:
         """Every shared space of the organization, from the portal (Interstis D6).
 
-        D6 returns spaces the admin is not a member of, but only their portal
-        id, not the GED uuid that synchronize() and the migration use. The
-        uuid is looked up in the user's own portal listings; a space missing
-        there gets the id `portal:<portal id>`, a placeholder the animator
-        sync adopts later (see portal_workspaces).
+        D6 returns spaces the admin is not a member of, with their portal id
+        and the GED uuid that synchronize() and the migration use. When the
+        uuid is missing, it is looked up in the user's own portal listings; a
+        space missing there gets the id `portal:<portal id>`, a placeholder
+        the animator sync adopts later (see portal_workspaces).
 
         Member lists are fetched one after the other. A failed member call leaves
         `members` out of raw_data so the stored list is kept; an empty list
@@ -372,7 +369,6 @@ class ResanaSourceBackend(AbstractSourceBackend):
         self._manager().ensure_offline_token()
         members_client = self._get_members_client()
         entries = members_client.get_organization_workspaces(organization_id)
-        uuid_by_slug, _ = _portal_workspace_maps(members_client)
         entries = [
             (portal_id, entry)
             for entry in entries
@@ -382,7 +378,23 @@ class ResanaSourceBackend(AbstractSourceBackend):
         members_by_id = fetch_members(
             members_client, [portal_id for portal_id, _ in entries]
         )
-        uuid_by_slug |= unlinked_ged_uuids(entries, uuid_by_slug, members_by_id)
+        # Interstis now sends each space's GED uuid; the lookups below only
+        # cover a portal that does not send it yet.
+        uuid_by_slug = {
+            portal_id: str(entry["uuid"])
+            for portal_id, entry in entries
+            if entry.get("uuid")
+        }
+        if len(uuid_by_slug) < len(entries):
+            logger.info(
+                "gererPerimetresInformations sent no GED uuid for %d of %d spaces "
+                "from organization %s",
+                len(entries) - len(uuid_by_slug),
+                len(entries),
+                organization_id,
+            )
+            uuid_by_slug = _portal_workspace_maps(members_client)[0] | uuid_by_slug
+            uuid_by_slug |= unlinked_ged_uuids(entries, uuid_by_slug, members_by_id)
         workspaces = []
         for portal_id, entry in entries:
             title = portal_entry_title(entry, portal_id)
@@ -398,7 +410,6 @@ class ResanaSourceBackend(AbstractSourceBackend):
                 SourceWorkspace(
                     id=ged_uuid or f"{PORTAL_SOURCE_PREFIX}{portal_id}",
                     title=title,
-                    organization_id=organization_id,
                     portal_id=portal_id,
                     raw_data=raw,
                 )
@@ -923,25 +934,6 @@ class ResanaSourceBackend(AbstractSourceBackend):
                 )
             )
         return folder
-
-
-def _shared_organization(workspace: dict) -> tuple[str | None, str]:
-    """Return the organization id and name carried by a GED workspace.
-
-    Personal spaces are never attached. The field is optional and may be a
-    string id or an object with id/uuid and name/nom.
-    """
-    if workspace.get("isPersonalWorkspace"):
-        return None, ""
-    raw = workspace.get("organization")
-    if isinstance(raw, str) and raw:
-        return raw, ""
-    if isinstance(raw, dict):
-        org_id = raw.get("id") or raw.get("uuid")
-        if org_id:
-            name = raw.get("name") or raw.get("nom") or ""
-            return str(org_id), html.unescape(str(name)) if name else ""
-    return None, ""
 
 
 def _portal_entry_id(entry: dict) -> str | None:

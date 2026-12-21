@@ -75,8 +75,9 @@ class ResanaMembersClient:
     def get_organization_workspaces(self, organization_id: str) -> list[dict]:
         """Return every shared workspace of an organization.
 
-        Includes workspaces the administrator is not a member of. Items carry
-        the portal id and nom, not the GED UUID.
+        Includes workspaces the administrator is not a member of, inactivated
+        ones too (supprime=1), which the org sync still skips until the
+        reactivation flow exists. Items carry the portal id, nom and GED uuid.
         """
         return self._paginate(
             "/public/admin/gererPerimetresInformations",

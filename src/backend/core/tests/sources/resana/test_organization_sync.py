@@ -8,12 +8,7 @@ import pytest
 import requests
 from django_celery_results.models import TaskResult
 
-from core.backends.source import (
-    AbstractSourceBackend,
-    SourceFolder,
-    SourceManager,
-    SourceWorkspace,
-)
+from core.backends.source import SourceManager, SourceWorkspace
 from core.factories import (
     MigrationRunFactory,
     OrganizationFactory,
@@ -53,48 +48,6 @@ def _response(payload):
     response = MagicMock()
     response.json.return_value = payload
     return response
-
-
-def test_get_workspaces_reads_the_organization_and_skips_personal_ones(settings):
-    """The GED organization is kept for a shared space and dropped for a personal one."""
-    settings.RESANA_API_ENDPOINT = "https://resana.example.com/api"
-    settings.RESANA_WEB_ENDPOINT = "https://resana.example"
-    settings.RESANA_MIGRATE_PERSONAL_WORKSPACES = True
-    raw_workspaces = [
-        {
-            "uuid": "ws-1",
-            "name": "Espace Projet",
-            "isPersonalWorkspace": False,
-            "organization": {"id": "12", "name": "Mair&amp;ie"},
-        },
-        {
-            "uuid": "ws-me",
-            "name": "Mon espace",
-            "isPersonalWorkspace": True,
-            "organization": {"id": "12", "name": "Mairie"},
-        },
-    ]
-
-    with patch(
-        "core.sources.resana.backend.ResanaTokenManager"
-    ) as token_manager, patch(
-        "core.sources.resana.backend.InterstisClient"
-    ) as ged, patch("core.sources.resana.backend.ResanaMembersClient") as members:
-        token_manager.return_value.get_valid_token.return_value = "tok"
-        ged.return_value.get_workspaces.return_value = raw_workspaces
-        members.return_value.get_workspaces_with_role.return_value = [
-            {"slug": "slug-1", "name": "Espace Projet", "role_code": "GESTIONNAIRE"}
-        ]
-        members.return_value.get_workspaces.return_value = [
-            {"slug": "slug-1", "name": "Espace Projet", "uuid": "ws-1"}
-        ]
-        members.return_value.get_locked_workspaces.return_value = []
-        result = ResanaSourceBackend().get_workspaces(MagicMock())
-
-    by_id = {workspace.id: workspace for workspace in result}
-    assert by_id["ws-1"].organization_id == "12"
-    assert by_id["ws-1"].organization_name == "Mair&ie"
-    assert by_id["ws-me"].organization_id is None
 
 
 def test_administered_organizations_page_until_a_short_page():
@@ -319,6 +272,55 @@ def test_sync_organization_workspaces_skips_deleted_spaces(settings, monkeypatch
     assert set(Workspace.objects.values_list("portal_id", flat=True)) == {"1", "4"}
 
 
+def test_portal_sync_reads_the_ged_uuid_sent_by_the_portal(settings, monkeypatch):
+    """The uuid in gererPerimetresInformations links the GED row, no listing read."""
+    settings.RESANA_WEB_ENDPOINT = "https://resana.example"
+    settings.SOURCE_BACKEND = RESANA_BACKEND
+    ged = WorkspaceFactory(source_id="02-01-abc", source_type="resana")
+    members = MagicMock()
+    members.return_value.get_organization_workspaces.return_value = [
+        {"id": "4521", "nom": "Espace", "uuid": "02-01-abc", "figer": 0},
+    ]
+    members.return_value.list_workspace_members.return_value = []
+    monkeypatch.setattr("core.sources.resana.backend.ResanaTokenManager", MagicMock())
+    monkeypatch.setattr("core.sources.resana.backend.ResanaMembersClient", members)
+
+    SourceManager().sync_organization_workspaces(UserFactory(), "12")
+
+    ged.refresh_from_db()
+    assert Workspace.objects.count() == 1
+    assert ged.portal_id == "4521"
+    assert ged.organization.portal_id == "12"
+    members.return_value.get_workspaces.assert_not_called()
+    members.return_value.get_locked_workspaces.assert_not_called()
+
+
+def test_portal_sync_prefers_the_portal_uuid_over_the_listings(settings, monkeypatch):
+    """A space without uuid is looked up; the portal uuid wins over a stale listing."""
+    settings.RESANA_WEB_ENDPOINT = "https://resana.example"
+    settings.SOURCE_BACKEND = RESANA_BACKEND
+    members = MagicMock()
+    members.return_value.get_organization_workspaces.return_value = [
+        {"id": "1", "nom": "Sent", "uuid": "02-01-sent", "figer": 0},
+        {"id": "2", "nom": "Missing", "figer": 0},
+    ]
+    members.return_value.get_workspaces.return_value = [
+        {"slug": "1", "name": "Sent", "uuid": "02-01-stale"},
+        {"slug": "2", "name": "Missing", "uuid": "02-01-listed"},
+    ]
+    members.return_value.get_locked_workspaces.return_value = []
+    members.return_value.list_workspace_members.return_value = []
+    monkeypatch.setattr("core.sources.resana.backend.ResanaTokenManager", MagicMock())
+    monkeypatch.setattr("core.sources.resana.backend.ResanaMembersClient", members)
+
+    SourceManager().sync_organization_workspaces(UserFactory(), "12")
+
+    assert dict(Workspace.objects.values_list("portal_id", "source_id")) == {
+        "1": "02-01-sent",
+        "2": "02-01-listed",
+    }
+
+
 def test_portal_sync_reuses_the_ged_workspace_by_uuid(settings):
     """A portal id that maps to a GED uuid updates that row instead of a second one."""
     settings.RESANA_WEB_ENDPOINT = "https://resana.example"
@@ -426,59 +428,6 @@ def test_portal_sync_fills_members_and_lock(settings):
     sync(requests.RequestException("portal down"))
     workspace.refresh_from_db()
     assert workspace.members == second
-
-
-class _GedSource(AbstractSourceBackend):
-    """One shared workspace whose organization id the test sets."""
-
-    source_type = "fake"
-    label = "Fake"
-    organization_id = "12"
-
-    def get_workspaces(self, user):
-        return [
-            SourceWorkspace(
-                id="ws-org",
-                title="With org",
-                organization_id=self.organization_id,
-                organization_name="Mairie",
-            )
-        ]
-
-    def get_workspace_structure(self, workspace):
-        return SourceFolder(name="root")
-
-    def download_file(self, file, destination_path):
-        pass
-
-
-GED_SOURCE_PATH = f"{_GedSource.__module__}._GedSource"
-
-
-def test_ged_reuses_the_portal_organization_when_the_ids_match(settings):
-    """The same string on the portal and the GED stays one organization."""
-    settings.SOURCE_BACKEND = GED_SOURCE_PATH
-    _GedSource.organization_id = "12"
-    portal = OrganizationFactory(source_id="12", name="Old")
-    SourceManager().synchronize(UserFactory())
-
-    assert Organization.objects.count() == 1
-    portal.refresh_from_db()
-    assert portal.name == "Mairie"
-    assert Workspace.objects.get(source_id="ws-org").organization == portal
-
-
-def test_ged_creates_a_row_when_its_id_differs(settings):
-    """A GED id that is not the portal id stays its own organization."""
-    settings.SOURCE_BACKEND = GED_SOURCE_PATH
-    _GedSource.organization_id = "03-01-abc"
-    OrganizationFactory(source_id="12", portal_id="12", name="Mairie")
-    SourceManager().synchronize(UserFactory())
-
-    assert Organization.objects.count() == 2
-    created = Organization.objects.get(source_id="03-01-abc")
-    assert created.portal_id is None
-    assert created.name == "Mairie"
 
 
 class _ResanaListing(ResanaSourceBackend):

@@ -61,9 +61,6 @@ class SourceWorkspace:
     id: str
     title: str
     raw_data: dict = field(default_factory=dict)
-    # Set when the source names the organization. Personal spaces leave it empty.
-    organization_id: str | None = None
-    organization_name: str = ""
     # Portal numeric id when the source has a second namespace (Resana slug).
     portal_id: str | None = None
 
@@ -205,9 +202,9 @@ class AbstractSourceBackend(ABC):
         """Shared workspaces of one organization on the source platform.
 
         Must include the spaces the user is not a member of: the admin list is
-        the whole organization, unlike get_workspaces(). Each entry carries the
-        organization id. Raise requests errors as they come: the Celery task
-        fails, nothing is stored and the organization lock is dropped.
+        the whole organization, unlike get_workspaces(). Raise requests errors
+        as they come: the Celery task fails, nothing is stored and the
+        organization lock is dropped.
         """
 
         return []
@@ -263,8 +260,10 @@ class SourceManager:
         (under another id) is reused instead of duplicated; source_id is then
         set to the id this sync knows.
 
-        The organization link and portal_id are only written when the source
-        sent them: an absent value keeps what an org sync stored.
+        The organization link is left to the org sync: it alone knows the
+        portal id the admin reporting reads, so a GED organization id here
+        would store the organization a second time. portal_id is only
+        written when the source sent it.
         """
         backend = self.get_backend()
         source_workspaces = backend.get_workspaces(user)
@@ -282,21 +281,6 @@ class SourceManager:
                 # Adopts a placeholder the org sync stored under the portal id.
                 workspace.source_id = source_ws.id
                 workspace.title = source_ws.title
-                # Absent means the payload did not name an organization. Leave a
-                # previous link in place: the GED list often omits the field.
-                # A link set by the org sync (portal namespace) also wins: the
-                # GED id would create a second row and move the space out of
-                # the admin's organization.
-                portal_linked = (
-                    workspace.organization is not None
-                    and workspace.organization.portal_id
-                )
-                if source_ws.organization_id and not portal_linked:
-                    workspace.organization = Organization.from_external_id(
-                        source_ws.organization_id,
-                        source_ws.organization_name,
-                        from_portal=False,
-                    )
                 if source_ws.portal_id:
                     workspace.portal_id = source_ws.portal_id
                 workspace.save()
