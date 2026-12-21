@@ -15,6 +15,7 @@ and this project adheres to
 - backend: list every restricted Resana file, 20 per portal page
 - backend: only the migration launcher can download its archives
 - frontend: tell why a download of someone else's archive is refused
+- backend: require a signed-in user on every API view by default
 
 ## [v0.19.0] - 2026-12-18
 
