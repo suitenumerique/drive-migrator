@@ -371,8 +371,9 @@ class ResanaLockClient:
     def list_files(self, slug: str, folder_id: str) -> list[dict]:
         """Return the files (informations) in `folder_id`.
 
-        getPerimeterElements answers `tabInformation` and needs a page size;
-        without offset/limit it returns `[]` even when the folder has files.
+        getPerimeterElements answers `tabInformation` and reads only
+        `perimetreId`, `dossierId` and `offset`: under other names it returns
+        `[]` even when the folder has files.
         Pages of up to 500 are followed until an empty page. A short page is
         not enough: the portal may cap below 500 and still honor offset. A
         page whose ids were already returned means the portal ignored the
@@ -387,17 +388,7 @@ class ResanaLockClient:
             payload = self._post_file_listing(
                 f"{self.base_url}/public/information/getPerimeterElements",
                 slug,
-                {
-                    "idDossier": folder_id,
-                    "perimeterId": slug,
-                    "ged_scope": "inEspace",
-                    "uniqueJSON": "true",
-                    "dossier_mode": "true",
-                    "offcetDebut": str(offset),
-                    "offset": str(offset),
-                    "limit": str(_FILE_PAGE_SIZE),
-                    "noLimitNombre": "1",
-                },
+                {"perimetreId": slug, "dossierId": folder_id, "offset": str(offset)},
             )
             if payload.get("error"):
                 raise ResanaLockError(

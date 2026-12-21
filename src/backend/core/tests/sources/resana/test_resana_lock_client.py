@@ -461,15 +461,9 @@ def test_release_folder_access_raises_when_droit_is_still_present(droit):
 
 
 _GET_PERIMETER_ELEMENTS_DATA = {
-    "idDossier": "12677637",
-    "perimeterId": SLUG,
-    "ged_scope": "inEspace",
-    "uniqueJSON": "true",
-    "dossier_mode": "true",
-    "offcetDebut": "0",
+    "perimetreId": SLUG,
+    "dossierId": "12677637",
     "offset": "0",
-    "limit": "500",
-    "noLimitNombre": "1",
 }
 
 
