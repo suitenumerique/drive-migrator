@@ -12,6 +12,10 @@ and this project adheres to
 
 - backend: tell in the fail mail that the migration can be resumed
 
+### Added
+
+- backend: add a restore button on the workspace admin page
+
 ## [v0.19.1] - 2026-12-21
 
 ### Fixed

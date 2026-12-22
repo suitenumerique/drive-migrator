@@ -192,6 +192,26 @@ def test_restore_leaves_a_workspace_with_a_migration_in_progress(status):
     assert restored["skipped_in_progress"] == [str(busy.id)]
 
 
+def test_workspace_page_has_a_restore_button_that_asks_first():
+    """The button on a workspace page runs the restore action on it, which
+    asks for confirmation first."""
+    run = MigrationRunFactory(status="SUCCESS", workspace__title="Équipe")
+    client = _admin_client()
+
+    page = client.get(f"/admin/core/workspace/{run.workspace.id}/change/")
+    response = client.post(
+        "/admin/core/workspace/",
+        {"action": "restore", "_selected_action": run.workspace.pk},
+    )
+
+    content = page.content.decode()
+    assert 'value="restore"' in content
+    assert f'name="_selected_action" value="{run.workspace.pk}"' in content
+    assert "Yes, restore" in response.content.decode()
+    run.refresh_from_db()
+    assert run.status == MigrationRun.Status.SUCCESS
+
+
 def test_workspace_changelist_renders_with_a_run():
     """The Workspace changelist must render without crashing on User field lookups."""
     admin_user = UserFactory(is_staff=True, is_superuser=True)
