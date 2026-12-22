@@ -8,6 +8,8 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [v0.19.2] - 2026-12-22
+
 ### Changed
 
 - backend: tell in the fail mail that the migration can be resumed
@@ -352,7 +354,8 @@ and this project adheres to
 
 - delete unused var in Makefile
 
-[unreleased]: https://github.com/suitenumerique/drive-migrator/compare/v0.19.1...main
+[unreleased]: https://github.com/suitenumerique/drive-migrator/compare/v0.19.2...main
+[v0.19.2]: https://github.com/suitenumerique/drive-migrator/releases/v0.19.2
 [v0.19.1]: https://github.com/suitenumerique/drive-migrator/releases/v0.19.1
 [v0.19.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.19.0
 [v0.18.0]: https://github.com/suitenumerique/drive-migrator/releases/v0.18.0
