@@ -13,7 +13,7 @@ from core.backends.destination import DestinationRegistry
 from core.backends.source import SourceManager
 from core.destinations.drive.backend import DriveDestinationBackend
 from core.destinations.drive.drive_backend import DriveFolderDeleted, DriveTokenExpired
-from core.models import MigrationRun, Workspace
+from core.models import FeatureFlag, MigrationRun, Workspace
 from core.processing import tasks
 from core.processing.tasks import (
     FailureReason,
@@ -244,7 +244,10 @@ def test_root_folder_id_is_saved_before_the_upload(monkeypatch, tmp_path, settin
 
 def test_deleted_drive_folder_clears_the_resumed_runs(extra_task, mailoutbox):
     """Nothing is left to resume: the runs are cleared so the workspace can be
-    migrated anew, and the fail mail says why."""
+    migrated anew, and the fail mail does not offer to resume."""
+    FeatureFlag.objects.filter(name=FeatureFlag.Name.RESUME_FAILED_MIGRATIONS).update(
+        is_active=True
+    )
     run = extra_task.migration_run
     first = factories.MigrationRunFactory(
         workspace=run.workspace, user=run.user, status=MigrationRun.Status.FAILURE
@@ -258,4 +261,23 @@ def test_deleted_drive_folder_clears_the_resumed_runs(extra_task, mailoutbox):
     assert {run.status, first.status} == {MigrationRun.Status.CLEARED}
     assert run.workspace.current_migration_run() is None
     for body in (mailoutbox[0].body, mailoutbox[0].alternatives[0][0]):
-        assert "ne peut pas reprendre" in body
+        assert "Reprendre" not in body
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_fail_mail_tells_the_migration_can_be_resumed_when_enabled(
+    extra_task, mailoutbox, enabled
+):
+    """A failed Drive run is resumable: the fail mail says so, once the flag is
+    enabled."""
+    FeatureFlag.objects.filter(name=FeatureFlag.Name.RESUME_FAILED_MIGRATIONS).update(
+        is_active=enabled
+    )
+    run = extra_task.migration_run
+    run.destination_metadata = {"workspace_id": "root"}
+    run.save()
+
+    _fail(extra_task, RuntimeError("boom"))
+
+    for body in (mailoutbox[0].body, mailoutbox[0].alternatives[0][0]):
+        assert ("Reprendre" in body) is enabled

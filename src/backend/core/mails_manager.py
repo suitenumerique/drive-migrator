@@ -103,9 +103,9 @@ class MailsManager:
         self,
         user,
         run: MigrationRun,
-        source_token_expired: bool = False,
-        drive_folder_deleted: bool = False,
+        resumable: bool = False,
     ):
+        """resumable: the user may resume the migration where it stopped."""
         title = _(f"Migration ou export l'espace {run.workspace.title} échoué")
         self.send_migration_mail(
             user,
@@ -113,8 +113,7 @@ class MailsManager:
             "fail",
             {
                 "title": title,
-                "source_token_expired": source_token_expired,
-                "drive_folder_deleted": drive_folder_deleted,
+                "resumable": resumable,
             },
         )
 

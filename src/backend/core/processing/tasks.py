@@ -17,19 +17,18 @@ from core.backends.organization_sync import release_organization_sync
 from core.backends.source import (
     SourceFolder,
     SourceManager,
-    SourceTokenExpired,
     truncate_folder_files,
 )
 from core.destinations.drive.drive_backend import DriveFolderDeleted, DriveTokenExpired
 from core.mails_manager import MailsManager
-from core.models import ExtraTaskInfo, MigrationRun, User, Workspace
+from core.models import ExtraTaskInfo, FeatureFlag, MigrationRun, User, Workspace
 from core.processing.folder_creator import FolderCreator
 from core.processing.folder_helper import ArchiveManager
 from core.processing.integrity import IntegrityTracker, Stage
 from core.processing.rejected_files import RejectedFilesArchive
 from core.processing.token_status import log_token_status
 from core.sources.resana.token_manager import ResanaTokenExpired
-from core.utils import get_dir_size, sizeof_fmt
+from core.utils import get_dir_size, is_feature, sizeof_fmt
 
 from main.celery_app import app
 
@@ -477,12 +476,13 @@ def task_failure(sender=None, **kwargs):
 
     mail_manager = MailsManager()
     if reason is None:
-        mail_manager.send_fail_mail(
-            extra_task.user,
-            run,
-            source_token_expired=isinstance(exception, SourceTokenExpired),
-            drive_folder_deleted=folder_deleted,
+        user = extra_task.user
+        # The run the user would find a Resume button on (cleared: none).
+        resumable = workspace.resumable_run(user) == run and is_feature(
+            FeatureFlag.Name.RESUME_FAILED_MIGRATIONS, user
         )
+        logger.info("fail_mail_sent", resumable=resumable)
+        mail_manager.send_fail_mail(user, run, resumable=resumable)
         return
     if reason == FailureReason.DRIVE_TOKEN_ERROR:
         service_label = DestinationRegistry.get("drive").label

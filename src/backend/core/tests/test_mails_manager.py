@@ -329,19 +329,16 @@ def test_send_migration_mail_has_no_archive_link_without_zip(template_name):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("source_token_expired", [True, False])
-def test_send_fail_mail_asks_to_log_in_again_when_the_source_token_expired(
-    source_token_expired,
-):
-    """The fail mail tells the user to log in to the source again and relaunch,
-    only when the run failed on an expired source token."""
-    run = _run()
+@pytest.mark.parametrize("resumable", [True, False])
+def test_send_fail_mail_tells_the_migration_can_be_resumed(resumable):
+    """The fail mail offers to resume or restart the migration, only when it can
+    be resumed."""
     user = MagicMock()
     user.email = "user@example.com"
-    label = SourceManager().get_backend().label
 
-    MailsManager().send_fail_mail(user, run, source_token_expired=source_token_expired)
+    MailsManager().send_fail_mail(user, _run(), resumable=resumable)
 
     sent = mail.outbox[0]
     for body in (sent.body, sent.alternatives[0][0]):
-        assert (f"Reconnectez-vous à {label}" in body) is source_token_expired
+        assert ("Reprendre" in body) is resumable
+        assert ("Recommencer depuis le début" in body) is resumable

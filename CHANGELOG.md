@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Changed
+
+- backend: tell in the fail mail that the migration can be resumed
+
 ## [v0.19.1] - 2026-12-21
 
 ### Fixed
