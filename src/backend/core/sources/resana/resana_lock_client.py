@@ -22,6 +22,8 @@ logger = get_task_logger(__name__)
 struct_logger = structlog.get_logger(__name__)
 
 _REQUEST_TIMEOUT = 30
+# Listing a large folder can take Resana more than 30s to answer.
+_LISTING_TIMEOUT = 60
 _DOWNLOAD_TIMEOUT = 60
 _CHUNK_SIZE = 8192
 
@@ -438,7 +440,7 @@ class ResanaLockClient:
                 "dossier_mode": "true",
                 "noLimitNombre": "1",
             },
-            timeout=_REQUEST_TIMEOUT,
+            timeout=_LISTING_TIMEOUT,
             retry=True,
         )
         resp.raise_for_status()
@@ -462,7 +464,7 @@ class ResanaLockClient:
             url,
             params={"slug": slug},
             data=data,
-            timeout=_REQUEST_TIMEOUT,
+            timeout=_LISTING_TIMEOUT,
             retry=True,
         )
         resp.raise_for_status()

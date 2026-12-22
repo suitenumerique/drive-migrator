@@ -80,7 +80,7 @@ def test_get_workspaces_returns_members_from_single_page(settings):
     client.session.get.assert_called_once_with(
         "https://resana.example.com/api/api/workspaces",
         params={"page": 1, "itemsPerPage": 500},
-        timeout=30,
+        timeout=60,
     )
     assert len(result) == 2
     assert result[0]["uuid"] == "ws-1"
@@ -148,7 +148,7 @@ def test_explore_returns_folders_and_files(settings):
     client.session.get.assert_called_once_with(
         "https://resana.example.com/api/api/targets/root-uuid/explore",
         params={"page": 1, "itemsPerPage": 500},
-        timeout=30,
+        timeout=60,
     )
     assert len(result) == 1
     assert result[0]["uuid"] == "root-uuid"

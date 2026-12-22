@@ -72,7 +72,7 @@ class InterstisClient:
         page = 1
         while True:
             params = {"page": page, "itemsPerPage": PAGE_SIZE, **(extra_params or {})}
-            response = self.session.get(url, params=params, timeout=30)
+            response = self.session.get(url, params=params, timeout=60)
             response.raise_for_status()
             data = response.json()
             results.extend(data.get("hydra:member", []))

@@ -503,7 +503,7 @@ def test_list_files_calls_get_perimeter_elements():
         {
             "params": {"slug": SLUG},
             "data": _GET_PERIMETER_ELEMENTS_DATA,
-            "timeout": 30,
+            "timeout": 60,
             "retry": True,
         },
     )

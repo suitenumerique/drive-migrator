@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Changed
+
+- backend: wait 60s instead of 30s for Resana file listings
+
 ## [v0.19.2] - 2026-12-22
 
 ### Changed
