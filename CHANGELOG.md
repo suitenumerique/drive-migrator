@@ -8,6 +8,8 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [v0.19.4] - 2026-12-28
+
 ### Fixed
 
 - backend: find frozen Resana workspaces in listerMesEspacesV2 (figer=1)
@@ -364,7 +366,8 @@ and this project adheres to
 
 - delete unused var in Makefile
 
-[unreleased]: https://github.com/suitenumerique/drive-migrator/compare/v0.19.3...main
+[unreleased]: https://github.com/suitenumerique/drive-migrator/compare/v0.19.4...main
+[v0.19.4]: https://github.com/suitenumerique/drive-migrator/releases/v0.19.4
 [v0.19.3]: https://github.com/suitenumerique/drive-migrator/releases/v0.19.3
 [v0.19.2]: https://github.com/suitenumerique/drive-migrator/releases/v0.19.2
 [v0.19.1]: https://github.com/suitenumerique/drive-migrator/releases/v0.19.1
