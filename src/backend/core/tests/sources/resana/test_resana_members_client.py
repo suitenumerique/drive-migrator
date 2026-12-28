@@ -43,6 +43,7 @@ _LISTER_MES_ESPACES_LOCKED_RESPONSE = {
                     "id": "2137454",
                     "nom": "TEST Worskspace[1]",
                     "uuid": "02-01-uuid-locked",
+                    "figer": "1",
                 },
             ]
         }
@@ -205,18 +206,50 @@ def test_get_workspaces_defaults_missing_uuid_to_none():
 
 
 # ---------------------------------------------------------------------------
-# get_locked_workspaces() — Endpoint 0bis (listerMesEspaces, archiveUnique)
+# get_locked_workspaces() — figer="1" in listerMesEspacesV2 or in the Archives
 # ---------------------------------------------------------------------------
 
 
-def test_get_locked_workspaces_posts_to_lister_mes_espaces_with_archive_unique():
-    """get_locked_workspaces() POSTs archiveUnique=1 to listerMesEspaces."""
+def _v2_pages(*pages):
+    """Mock listerMesEspacesV2 GETs: one page per offset, then an empty tabData."""
+
+    def get_side_effect(_url, params, **_kwargs):
+        response = MagicMock()
+        index = params["offset"] // 40
+        perimetres = pages[index] if index < len(pages) else []
+        response.json.return_value = {"tabData": [{"tabPerimetres": perimetres}]}
+        return response
+
+    return get_side_effect
+
+
+def test_get_locked_workspaces_pages_lister_mes_espaces_v2_until_empty():
+    """listerMesEspacesV2 is read 40 by 40 until a page has no workspace."""
     client = _make_client()
+    client.session.get.side_effect = _v2_pages(
+        [{"id": str(i), "nom": "ws", "figer": "0"} for i in range(40)],
+        [{"id": "1921", "nom": "Locked", "uuid": "02-01-v2", "figer": "1"}],
+    )
+    client.session.post.return_value.json.return_value = {"tabData": []}
+
+    result = client.get_locked_workspaces()
+
+    assert result == [{"slug": "1921", "name": "Locked", "uuid": "02-01-v2"}]
+    assert [c.kwargs["params"] for c in client.session.get.call_args_list] == [
+        {"sorting": "TRIE_GROUPE_UTILISATEUR", "limit": 40, "offset": offset}
+        for offset in (0, 40, 80)
+    ]
+
+
+def test_get_locked_workspaces_reads_archives_for_self_archived_workspaces():
+    """A locked workspace the user archived is only in archiveUnique=1."""
+    client = _make_client()
+    client.session.get.side_effect = _v2_pages()
     client.session.post.return_value.json.return_value = (
         _LISTER_MES_ESPACES_LOCKED_RESPONSE
     )
 
-    client.get_locked_workspaces()
+    result = client.get_locked_workspaces()
 
     client.session.post.assert_called_once_with(
         f"{BASE_URL}/public/perimetre/listerMesEspaces",
@@ -224,20 +257,34 @@ def test_get_locked_workspaces_posts_to_lister_mes_espaces_with_archive_unique()
         timeout=30,
         retry=True,
     )
-
-
-def test_get_locked_workspaces_flattens_tabs_into_slug_name_uuid_dicts():
-    """get_locked_workspaces() flattens tabData[].tabPerimetres like get_workspaces()."""
-    client = _make_client()
-    client.session.post.return_value.json.return_value = (
-        _LISTER_MES_ESPACES_LOCKED_RESPONSE
-    )
-
-    result = client.get_locked_workspaces()
-
     assert result == [
         {"slug": "2137454", "name": "TEST Worskspace[1]", "uuid": "02-01-uuid-locked"}
     ]
+
+
+def test_get_locked_workspaces_skips_unlocked_and_dedups():
+    """figer="0" is skipped wherever it is listed; a workspace in both lists is kept once."""
+    client = _make_client()
+    client.session.get.side_effect = _v2_pages(
+        [
+            {"id": "1", "nom": "Open", "figer": "0"},
+            {"id": "2", "nom": "Locked", "figer": "1"},
+        ]
+    )
+    client.session.post.return_value.json.return_value = {
+        "tabData": [
+            {
+                "tabPerimetres": [
+                    {"id": "2", "nom": "Locked", "figer": "1"},
+                    {"id": "3", "nom": "Archived only", "figer": "0"},
+                ]
+            }
+        ]
+    }
+
+    result = client.get_locked_workspaces()
+
+    assert result == [{"slug": "2", "name": "Locked", "uuid": None}]
 
 
 # ---------------------------------------------------------------------------
@@ -245,47 +292,37 @@ def test_get_locked_workspaces_flattens_tabs_into_slug_name_uuid_dicts():
 # ---------------------------------------------------------------------------
 
 
-def test_is_workspace_locked_returns_true_when_slug_in_locked_list():
-    """is_workspace_locked() is True when the slug appears in get_locked_workspaces()."""
+def test_is_workspace_locked_true_when_figer_in_lister_mes_espaces_v2():
+    """Since Resana's 2026-12-23 release a frozen workspace leaves the Archives."""
     client = _make_client()
-    client.session.post.return_value.json.return_value = (
-        _LISTER_MES_ESPACES_LOCKED_RESPONSE
+    client.session.get.side_effect = _v2_pages(
+        [{"id": "1921", "nom": "Frozen", "figer": "1"}]
     )
-
-    assert client.is_workspace_locked("2137454") is True
-
-
-def test_is_workspace_locked_returns_false_when_slug_not_in_locked_list():
-    """is_workspace_locked() is False when the slug is absent from the locked list."""
-    client = _make_client()
-    client.session.post.return_value.json.return_value = (
-        _LISTER_MES_ESPACES_LOCKED_RESPONSE
-    )
-
-    assert client.is_workspace_locked("2137419") is False
-
-
-def test_is_workspace_locked_returns_false_when_no_workspaces_locked():
-    """is_workspace_locked() is False when the locked list is empty."""
-    client = _make_client()
     client.session.post.return_value.json.return_value = {"tabData": []}
 
-    assert client.is_workspace_locked("2137419") is False
+    assert client.is_workspace_locked("1921") is True
 
 
-def test_is_workspace_locked_posts_to_lister_mes_espaces():
-    """is_workspace_locked() reuses get_locked_workspaces()'s endpoint, not a new one."""
+def test_is_workspace_locked_false_when_only_archived():
+    """Being in the Archives does not mean being locked."""
     client = _make_client()
+    client.session.get.side_effect = _v2_pages()
+    client.session.post.return_value.json.return_value = {
+        "tabData": [{"tabPerimetres": [{"id": "1921", "nom": "A", "figer": "0"}]}]
+    }
+
+    assert client.is_workspace_locked("1921") is False
+
+
+def test_is_workspace_locked_false_when_listed_unlocked():
+    """is_workspace_locked() is False after defiger (figer="0")."""
+    client = _make_client()
+    client.session.get.side_effect = _v2_pages(
+        [{"id": "1921", "nom": "Open", "figer": "0"}]
+    )
     client.session.post.return_value.json.return_value = {"tabData": []}
 
-    client.is_workspace_locked("2137419")
-
-    client.session.post.assert_called_once_with(
-        f"{BASE_URL}/public/perimetre/listerMesEspaces",
-        data={"archiveUnique": "1"},
-        timeout=30,
-        retry=True,
-    )
+    assert client.is_workspace_locked("1921") is False
 
 
 # ---------------------------------------------------------------------------
@@ -490,9 +527,9 @@ def test_get_workspaces_with_role_gets_lister_mes_espaces_v2_with_sorting_param(
 
     client.get_workspaces_with_role()
 
-    client.session.get.assert_called_once_with(
+    client.session.get.assert_any_call(
         f"{BASE_URL}/public/perimetre/listerMesEspacesV2",
-        params={"sorting": "TRIE_GROUPE_UTILISATEUR"},
+        params={"sorting": "TRIE_GROUPE_UTILISATEUR", "limit": 40, "offset": 0},
         timeout=30,
     )
 

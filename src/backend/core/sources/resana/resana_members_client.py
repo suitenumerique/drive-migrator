@@ -12,16 +12,20 @@ The PHPSESSID and CSRF token both come from the resana-migrator bridge response
 import html
 import re
 
+import structlog
 from celery.utils.log import get_task_logger
 
 from core.retrying_session import RetryingSession
 
 logger = get_task_logger(__name__)
+struct_logger = structlog.get_logger(__name__)
 
 _REQUEST_TIMEOUT = 30
 # Portal lists are paged until a short page comes back. Interstis documents
 # offset/limit on getPerimetre and gererPerimetresInformations.
 _PAGE_SIZE = 50
+# listerMesEspacesV2 pages: Resana asked for limit=40.
+_V2_PAGE_SIZE = 40
 GESTIONNAIRE_CODE = "GESTIONNAIRE"
 # Role badge labels, as shown in the workspace page header.
 ANIMATEUR_LABEL = "Animateur"
@@ -136,24 +140,75 @@ class ResanaMembersClient:
         return self._parse_workspaces(resp.json())
 
     def get_locked_workspaces(self) -> list[dict]:
-        """Return locked ("verrouille") workspaces as {slug, name, uuid} dicts.
+        """Return locked (figer="1") workspaces as {slug, name, uuid} dicts.
 
-        Locked workspaces are missing from getOngletTrie's response (see #169),
-        so listerMesEspaces with archiveUnique=1 is the only way to resolve
-        their slug.
+        Since Resana's 2026-12-23 release, a locked workspace is listed by
+        listerMesEspacesV2 and leaves the Archives (archiveUnique=1), where it
+        stays only if the user archived it for themself. Being archived does not
+        mean being locked, so both lists are filtered on figer.
         """
-        resp = self.session.post(
+        archived = self.session.post(
             f"{self.base_url}/public/perimetre/listerMesEspaces",
             data={"archiveUnique": "1"},
             timeout=_REQUEST_TIMEOUT,
             retry=True,
         )
-        resp.raise_for_status()
-        return self._parse_workspaces(resp.json())
+        archived.raise_for_status()
+        perimetres = self._list_my_workspaces_v2() + [
+            perimetre
+            for tab in archived.json().get("tabData", [])
+            for perimetre in tab.get("tabPerimetres", [])
+        ]
+        locked = {}
+        for perimetre in perimetres:
+            if str(perimetre.get("figer")) == "1":
+                locked.setdefault(
+                    str(perimetre["id"]),
+                    {
+                        "slug": perimetre["id"],
+                        "name": perimetre["nom"],
+                        "uuid": perimetre.get("uuid"),
+                    },
+                )
+        struct_logger.info(
+            "resana_locked_workspaces_listed",
+            listed=len(perimetres),
+            locked=sorted(locked),
+        )
+        return list(locked.values())
 
     def is_workspace_locked(self, slug: str) -> bool:
-        """Return whether `slug` currently appears in the locked ("verrouille") workspaces list."""
-        return any(ws["slug"] == slug for ws in self.get_locked_workspaces())
+        """Return whether `slug` currently reads as locked (figer="1")."""
+        return any(str(ws["slug"]) == str(slug) for ws in self.get_locked_workspaces())
+
+    def _list_my_workspaces_v2(self) -> list[dict]:
+        """Return every listerMesEspacesV2 perimetre, paging until tabData is empty."""
+        perimetres: list[dict] = []
+        seen: set[str] = set()
+        offset = 0
+        while True:
+            resp = self.session.get(
+                f"{self.base_url}/public/perimetre/listerMesEspacesV2",
+                params={
+                    "sorting": "TRIE_GROUPE_UTILISATEUR",
+                    "limit": _V2_PAGE_SIZE,
+                    "offset": offset,
+                },
+                timeout=_REQUEST_TIMEOUT,
+            )
+            resp.raise_for_status()
+            fresh = [
+                perimetre
+                for tab in resp.json().get("tabData", [])
+                for perimetre in tab.get("tabPerimetres", [])
+                if str(perimetre["id"]) not in seen
+            ]
+            # An empty page ends the list; a repeated one means offset was ignored.
+            if not fresh:
+                return perimetres
+            seen.update(str(perimetre["id"]) for perimetre in fresh)
+            perimetres.extend(fresh)
+            offset += _V2_PAGE_SIZE
 
     @staticmethod
     def _parse_workspaces(data: dict) -> list[dict]:
@@ -244,19 +299,11 @@ class ResanaMembersClient:
         current session's own role server-side (profilDroitCode), so no
         cross-referencing with a separate role catalog is needed.
         """
-        resp = self.session.get(
-            f"{self.base_url}/public/perimetre/listerMesEspacesV2",
-            params={"sorting": "TRIE_GROUPE_UTILISATEUR"},
-            timeout=_REQUEST_TIMEOUT,
-        )
-        resp.raise_for_status()
-        data = resp.json()
         return [
             {
                 "slug": perimetre["id"],
                 "name": perimetre["nom"],
                 "role_code": perimetre["profilDroitCode"],
             }
-            for tab in data.get("tabData", [])
-            for perimetre in tab.get("tabPerimetres", [])
+            for perimetre in self._list_my_workspaces_v2()
         ]

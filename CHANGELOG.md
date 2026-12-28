@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Fixed
+
+- backend: find frozen Resana workspaces in listerMesEspacesV2 (figer=1)
+
 ## [v0.19.3] - 2026-12-22
 
 ### Changed
