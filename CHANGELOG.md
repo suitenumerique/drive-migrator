@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Security
+
+- docker: bump nginx-unprivileged to 1.31.6-alpine3.24 #307
+
 ## [v0.19.4] - 2026-12-28
 
 ### Fixed
