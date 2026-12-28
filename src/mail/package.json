@@ -9,7 +9,7 @@
   },
   "private": true,
   "resolutions": {
-    "deepmerge-ts": "8.0.2"
+    "deepmerge-ts": "8.0.3"
   },
   "scripts": {
     "build-mjml-to-html": "bash ./bin/mjml-to-html",
