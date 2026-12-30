@@ -49,7 +49,7 @@ main/
 | `OIDCMixin` | `oidc.py` | OpenID Connect and login/logout redirects |
 | `MigrationBackendsMixin` | `migration.py` | Source/destination backends and migration tuning |
 | `ResanaMixin` | `resana.py` | Resana / Interstis source (`RESANA_*`) |
-| `DriveMixin` | `drive.py` | La Suite Drive destination (`DRIVE_*`, `HELP_*`) |
+| `DriveMixin` | `drive.py` | La Suite Drive destination (`DRIVE_*`, `MENSHEN_*`), help links (`HELP_*`) |
 | `OsmoseMixin` | `osmose.py` | Osmose source (`OSMOSE_*`) |
 
 ## Adding a new setting
@@ -71,7 +71,11 @@ main/
 3. Read it in the application through `from django.conf import settings` as usual.
 4. Add a line to `CHANGELOG.md` under `## [Unreleased]`.
 
-### `ADMIN_ORG_SYNC_TIMEOUT_SECONDS`
+Keep settings that reference each other in the same mixin (e.g.
+`DRIVE_API_BASE_URL` defaults to `DRIVE_BASE_URL`), since that reference happens
+inside a single class body.
+
+## `ADMIN_ORG_SYNC_TIMEOUT_SECONDS`
 
 How long (seconds) `POST …/admin/organizations/{id}/synchronize` holds the
 Redis lock that stops a second refresh of the same organization from being
@@ -81,7 +85,3 @@ the admin UI waits that long before reporting a timeout. The task id →
 organization link read by
 `GET …/admin/organizations/{id}/synchronize/{task_id}` is kept twice as long;
 past that, the route answers `NotOrganizationAdmin` for that task.
-
-Keep settings that reference each other in the same mixin (e.g.
-`DRIVE_API_BASE_URL` defaults to `DRIVE_BASE_URL`), since that reference happens
-inside a single class body.

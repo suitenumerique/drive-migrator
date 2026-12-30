@@ -10,6 +10,7 @@ This implementation currently focuses on Resana → LaSuite Drive migrations, bu
 - [Why this tool](#why-this-tool)
 - [Features](#features)
 - [Get started](#get-started)
+- [Documentation](#documentation)
 - [Philosophy](#philosophy)
 - [Contributing](#contributing)
 - [License](#license)
@@ -44,7 +45,7 @@ and MinIO instances. It is the quickest way to try the tool locally.
 
 > A second setup lets you run this tool alongside a local [LaSuite
 > Drive](https://github.com/suitenumerique/drive) instance instead of the bundled
-> one. That configuration will be documented separately.
+> one: follow [this guide](./docs/local-setup-with-drive.md).
 
 ### Prerequisite
 
@@ -113,6 +114,12 @@ You first need to create a superuser account:
 ```bash
 $ make superuser
 ```
+
+## Documentation
+
+The [developer documentation](./docs/README.md) covers the architecture, how to
+change the migrator, how to add a source or destination connector, and how to
+run and configure your own instance.
 
 ## Philosophy
 

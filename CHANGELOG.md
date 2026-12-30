@@ -8,6 +8,17 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- docs: add connector, development and instance guides
+- docs: add one page per connector, with a template
+- docs: add guidelines for coding agents
+
+### Changed
+
+- docs: describe migration runs in the architecture page
+- docs: explain how to split work into commits in CONTRIBUTING
+
 ### Security
 
 - docker: bump nginx-unprivileged to 1.31.6-alpine3.24 #307

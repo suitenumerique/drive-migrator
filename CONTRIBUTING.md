@@ -37,6 +37,15 @@ All commit messages must adhere to the following format:
 Implemented login and signup features, and integrated OAuth2 for social login.
 ```
 
+## What goes in one commit
+
+One commit = one concern = one story, told completely.
+
+* **Separate concerns**: do not mix unrelated changes (a feature and an unrelated fix, a refactor and new behaviour) in the same commit.
+* **But do not split a story**: the tests and the documentation that belong to a change are part of that change and go in the **same commit**. No `✅ add tests` or `📝 update docs` commit after the fact. The test shows what the commit is about, and the doc update proves nothing was left stale.
+* **Make it easy to review**: a reviewer should be able to validate the pull request one commit at a time, in order. If a single concern makes a large commit, split it into smaller steps, each with its tests, until each commit has either a small diff, or a diff that one sentence explains (a rename, moved code).
+* **No `fixup!` commit left**: the CI rejects a pull request that still holds one, squash them before asking for a review.
+
 ## Changelog Update
 
 Please add a line to the changelog describing your development. The changelog entry should include a brief summary of the changes, this helps in tracking changes effectively and keeping everyone informed. We usually include the title of the pull request, followed by the pull request ID to finish the log entry. The changelog line should be less than 80 characters in total.
