@@ -7,11 +7,15 @@ with a local Drive.
 
 ## Overview
 
-The migrator reads a workspace from **one source** platform and writes it to
-**one or more destinations**. The API takes the destinations of each workspace;
-the frontend sends a single one, `archive` or `drive`, for the whole selection
-(`core/migrationTarget.ts`).
-Production runs the Resana source with the Drive destination.
+The migrator reads a workspace from a **source** platform and writes it to a
+**destination**. A migration of one workspace to one destination is a **run**.
+
+Which platforms are available depends on the instance: each deployment enables
+one source and one or more destinations in its settings. The limit to one
+source is a current one: the goal is to allow several
+([#409](https://github.com/suitenumerique/drive-migrator/issues/409)). This page
+describes the code, whatever the instance. For the deployment choices, see
+[Running your own instance](./running-your-own-instance.md).
 
 ```mermaid
 flowchart LR
@@ -26,10 +30,15 @@ flowchart LR
 |---|---|---|
 | Frontend | `src/frontend/apps/main/` | Lists the workspaces, starts migrations, shows their status |
 | API | `src/backend/core/api/`, `core/urls.py` | DRF views, prefix `api/v1.0/` |
-| Worker | `src/backend/core/processing/tasks.py` | The `export` Celery task, one per workspace |
+| Worker | `src/backend/core/processing/tasks.py` | The `export` Celery task, one per run |
 | Source backends | `src/backend/core/sources/` | Read the workspace tree and download its files |
 | Destination backends | `src/backend/core/destinations/` | Receive the files |
 | Admin | `src/backend/core/admin.py` | Follow runs, integrity reports, feature flags |
+| Settings | `src/backend/main/configurations/` | What an instance can configure |
+
+The API serves the migrator's own interface. It is not a public API: it can
+change at any release. In development, its OpenAPI schema is at
+`/v1.0/swagger.json`, and most responses are not described in it yet.
 
 The frontend calls the API through a hand-written client
 (`src/frontend/apps/main/src/api/fetchApi.ts`). `make tsclient` can generate a
@@ -38,67 +47,48 @@ does not use it.
 
 ## Pluggable backends
 
-Sources and destinations are loaded from settings, so a deployment picks its
-platforms without code change.
+Sources and destinations are loaded from settings by their Python path, so an
+instance picks its platforms without code change. The class can come from this
+repository ([list](./connectors/README.md)) or from another package. The
+interface does not follow these settings yet, see
+[the frontend](./adding-a-connector.md#the-frontend).
+
+This section gives the outline of the two contracts.
+[Adding a connector](./adding-a-connector.md) covers them in detail, with the
+optional hooks.
 
 ### Source: `SOURCE_BACKEND`
 
-A single source per deployment, contract in `core/backends/source.py`
-(`AbstractSourceBackend`).
-
-| Backend | `source_type` | Notes |
-|---|---|---|
-| `core.sources.osmose.backend.OsmoseSourceBackend` | `osmose` | Default value of the setting |
-| `core.sources.resana.backend.ResanaSourceBackend` | `resana` | Reads the Interstis GED API with the user's Resana token |
-| `core.sources.filesystem.FileSystemSourceBackend` | `filesystem` | Local directory tree, used in development |
-
-`source_type` is stored on each `Workspace`: never rename it once workspaces
-exist.
-
-A source implements:
+A single source per deployment for now, contract in `core/backends/source.py`
+(`AbstractSourceBackend`):
 
 - `get_workspaces(user)`: called by `GET synchronize/` to fill the DB with the
   workspaces the user can see. Workspaces gone from the source are kept.
-- `get_workspace_structure(workspace)`: the full tree as `SourceFolder` /
+- `get_workspace_structure(run)`: the full tree as `SourceFolder` /
   `SourceFile` dataclasses. The root folder is virtual.
 - `download_file(file, path)`: writes one file to disk, retries included.
-- Optional hooks, called by the task in this order:
-  `begin_export` (before reading the tree), `prepare_export` (fills
-  `workspace.members`), `finalize_export` (always, in a `finally`, must not
-  raise). Resana uses `begin_export` / `finalize_export` to lock the workspace
-  and grant the migration account access to its top-level folders. How the
-  tree is built, and how a file that still has its own droit is downloaded,
-  is described in [its page](./connectors/resana.md). Folder grants stay in place; `finalize_export` only
-  unfreezes the workspace (`core/sources/resana/resana_lock_client.py`,
-  issue #215).
+
+Its `source_type` is stored on each `Workspace`: never rename it once
+workspaces exist.
 
 ### Destinations: `DESTINATION_BACKENDS`
 
 A list of backends, contract in `core/backends/destination.py`
 (`AbstractDestinationBackend`), loaded and cached by `DestinationRegistry`.
-Each one has a `name` (key in `Workspace.destination_statuses`) and a `label`.
-`env.d/development/common.dist` only enables the archive, so add Drive there to
-try it locally.
+Each one has a `name`, stored in `MigrationRun.destination`, and implements
+`export(run, local_folder_path, source_ids)`, called once every file is on
+disk.
 
-| Backend | `name` | Export |
-|---|---|---|
-| `core.destinations.archive.backend.ArchiveDestinationBackend` | `archive` | Zips the local folder and uploads the zip to S3 (`processing/folder_helper.py`) |
-| `core.destinations.drive.backend.DriveDestinationBackend` | `drive` | Recreates the local tree through the La Suite Drive external API |
-| `core.destinations.resana.backend.ResanaDestinationBackend` | `resana` | Uploads the workspace to S3, then starts an async Resana import job |
-
-A destination implements `export(workspace, user, local_folder_path)`, called
-once every file is on disk, and sets its status in
-`Workspace.destination_statuses`. Async destinations (Resana) leave it
-`PENDING`; the `refresh_resana_jobs` management command polls the job and sets
-the final status. No API endpoint calls the `poll_completion` hook, despite its
-docstring.
-
-Other hooks: `get_account_policy` / `user_account_exists` /
-`get_account_creation_url` (does the user need an account on the destination
-before migrating), `describe_rejection` (user-facing reason of a rejected
-file), `check_integrity` (see [migration-integrity-check.md](./migration-integrity-check.md)).
+A destination ends the run itself with
+`run.finish(MigrationRun.Status.SUCCESS)`. When the platform imports in the
+background, `export` leaves the run `PROCESSING`, and something else has to
+finish it.
 
 ## Lifecycle of a migration
+
+The four steps below are the same for every connector. What the core still does
+for one platform only is gathered in
+[Platform-specific steps](#platform-specific-steps).
 
 ### 1. Synchronize
 
@@ -113,44 +103,41 @@ While `read-only-mode` is active, it answers 200 and synchronizes nothing, see
 receives `{"workspaces": {workspace id: [destination names]}}` and:
 
 1. Refuses when the `allow-new-tasks` feature flag is off.
-2. Validates before queuing: the user exists on Resana (Resana
-   destination), the Drive token can be refreshed (`DRIVE_AUTH_MODE=user_token`),
-   the Resana source session is valid, the destination account exists
-   (`AccountPolicy.USER_CREATED`).
-3. Sets each chosen destination to `PENDING` in
-   `workspace.destination_statuses`. The task reads these statuses, so this
-   happens before queuing.
-4. Queues `export.delay(...)` and creates an `ExtraTaskInfo` linking the
-   Celery `TaskResult`, the workspace and the user.
+2. Checks that each workspace has exactly one known destination. The API takes
+   a list, but refuses more than one name.
+3. Checks that the migration can succeed before queuing it: the user has an
+   account on the destination, if it requires one
+   (`AccountPolicy.USER_CREATED`), and their tokens are valid.
+4. Creates a `MigrationRun`, `PENDING`, with the user's latest credentials
+   (`core/services/migration_runs.py`).
+5. Queues `export.delay(...)` and creates an `ExtraTaskInfo` linking the
+   Celery `TaskResult`, the run, the workspace and the user.
 
-A workspace is refused unless its overall `status` is `NONE`. That status is
-computed from every destination (`Workspace.compute_status`), so a workspace
-already migrated (`SUCCESS` or `FAILURE`) is refused too. This check runs
-workspace by workspace, so a batch can be partly queued before it is refused.
-To migrate a workspace again, in the admin:
+A workspace that already shows a run, finished or not, is refused. This check
+runs workspace by workspace, so a batch can be partly queued before it is
+refused.
 
-- A `FAILURE` workspace: the **Retry failed** button relaunches its failed
-  destinations. The whole workspace is downloaded again, and Drive creates a
-  second root folder next to the partial one.
-- Otherwise: set `Status` to `NONE`, and `Destination statuses` and
-  `Destination metadata` to `{}`. Saving in the admin does not recompute
-  `status`.
+To let a user migrate a workspace again, an administrator runs **Restore to
+migrate anew from scratch** on it in the Django admin. It clears the finished
+runs, whatever their outcome, and deletes nothing on the destination.
 
-The `set_workspaces_status_none` command resets **every** workspace.
+The `set_workspaces_status_none` command clears the runs of **every**
+workspace.
 
 ### 3. The `export` task
 
-`core/processing/tasks.py`, one task per workspace:
+`core/processing/tasks.py`, one task per run:
 
 ```
+run.mark_processing               stops here if the run was cleared meanwhile
 begin_export                      source: lock / grant access
 get_workspace_structure           source tree
 IntegrityTracker(tree)            snapshot before truncation
 truncate_folder_files             MIGRATION_FILE_LIMIT_PER_WORKSPACE (0 = no limit)
 _export_workspace
-  FolderCreator.create_folder     download every file to APP_WORK_DIR/workspace_<id>
+  FolderCreator.create_folder     download the files to APP_WORK_DIR/workspace_<id>
   prepare_export                  source: workspace.members
-  destination.export              each PENDING destination, in turn
+  destination.export              the destination of the run
 IntegrityTracker.save             report on ExtraTaskInfo
 finalize_export                   source: unlock (always)
 ```
@@ -166,27 +153,51 @@ Key points:
   names are sanitized and truncated, duplicates get a suffix, and a name
   escaping its folder (e.g. `..`) is refused and recorded as a failed file.
 - **Downloads are sequential** in the task. A failed download is recorded in
-  `Workspace.download_errors` and never aborts the run, unless every file
-  failed.
-- **Destinations run one after the other**: in the `DESTINATION_BACKENDS` order. An
-  exception in a destination stops the task, so the next ones do not run and
-  every destination still `PENDING` ends up `FAILURE`. That includes a Resana
-  job already started: `refresh_resana_jobs` then stops following it.
-- Files Drive rejected are kept aside and handed back to the user
+  `MigrationRun.download_errors` and never aborts the run, unless every file
+  failed or the source token expired.
+- **One run, one destination.** An exception in the destination fails the run.
+  Migrating to a second destination takes another run, once an administrator
+  has restored the workspace.
+- **Refused files are handed back.** A destination can record the files it
+  refuses: they are zipped, and the user gets a link
   (`processing/rejected_files.py`).
 
 ### 4. End of the task
 
 Celery signals at the bottom of `tasks.py`:
 
-- `task_success`: PostHog `migration_finished` event, local folder deleted.
-- `task_failure`: destinations still `PENDING` set to `FAILURE`, PostHog
-  event, local folder deleted, failure mail to the user.
+- `task_success`: `migration_finished` usage event, local folder deleted.
+- `task_failure`: run set to `FAILURE`, usage event, local folder deleted,
+  failure mail to the user.
 
-Success mails are sent by the archive and Drive destinations at the end of
-`export`, and by Resana once `refresh_resana_jobs` sees its job
-finished. Mail templates are
-MJML files in `src/mail/`, compiled with `make mails-build`.
+The destination sends the success mail, before it finishes the run. Mail
+templates are MJML files in `src/mail/`, compiled with `make mails-build`.
+
+### Platform-specific steps
+
+These parts of the core name a platform. They only run when an instance enables
+the connector. To add a platform, see
+[what the core knows by name](./adding-a-connector.md#platforms-the-core-knows-by-name).
+
+| Step | Platform | What happens |
+|---|---|---|
+| Start | Resana source | The user's Resana session is checked |
+| Start | Resana destination | The user must exist on Resana |
+| Start | Drive destination, user modes | The user's token is checked, refreshed or exchanged |
+| End | Resana source | A mail tells the user which folders had their access limited, and which files were found twice |
+| End | Resana source, Drive destination | If a token expired before a Drive folder was created, the run is `CLEARED` instead of `FAILURE`, and a mail asks the user to log in again and relaunch |
+| End | Drive destination | If the folder of a resumed run was deleted, the run and those it resumes are `CLEARED`, so that the user can start over |
+| End | Resana destination | The run ends, and the mail is sent, when `refresh_resana_jobs` sees the import job finished |
+
+**Resuming a failed run** only exists for Drive, which saves each folder and
+file it creates in `MigratedItem`. The user who launched the run can:
+
+- **resume** it (`POST workspaces/{id}/resume/`): a new run reuses the Drive
+  folder and skips the files already sent;
+- **restart** it (`POST workspaces/{id}/restart/`): the failed run is cleared,
+  and a new one starts from scratch, in another folder.
+
+Both need the `resume-failed-migrations` flag.
 
 ## Data model
 
@@ -194,18 +205,39 @@ MJML files in `src/mail/`, compiled with `make mails-build`.
 
 | Model | Purpose |
 |---|---|
-| `User` | OIDC user (`sub`). Also holds the encrypted Drive OIDC tokens and Resana tokens / session |
-| `Workspace` | A source workspace: `source_id`, `source_type`, `destination_statuses` (`NONE`, `PENDING`, `SUCCESS`, `FAILURE` per destination), `status` (computed from them), `destination_metadata`, `members`, `migration_user`, errors, Resana lock state, integrity tracking override |
-| `ExtraTaskInfo` | One per run: links the Celery `TaskResult` to the workspace and user, stores the integrity report |
+| `User` | OIDC user (`sub`) and the workspaces they can migrate |
+| `Organization` | A source organization and its admins, for the organization admin page |
+| `Workspace` | A source workspace: `source_id`, `source_type`, `members`, Resana lock state, integrity tracking override |
+| `Token` | A login of a user on a platform, encrypted. Each login adds a row |
+| `MigrationRun` | One migration of a workspace to one destination: status, user, tokens, metadata, file errors, and the run it resumes |
+| `MigratedItem` | A folder or file a run created on the destination. Only Drive fills it |
+| `ExtraTaskInfo` | Links the Celery `TaskResult` to the run, the workspace and the user, and stores the integrity report |
 | `FeatureFlag` | See [feature flags](#feature-flags) |
 | `ResanaEmailMapping` | Email domain to Resana organization |
 
+### Statuses of a run
+
+| Status | Meaning |
+|---|---|
+| `PENDING` | Queued |
+| `PROCESSING` | The task runs, or an async destination is still importing |
+| `SUCCESS`, `FAILURE` | Finished |
+| `CLEARED` | Hidden from the workspace, kept as history |
+
+A database constraint allows one run in progress (`PENDING` or `PROCESSING`)
+per workspace. The API shows the run in progress, or else the latest run not
+cleared, and names both in-progress statuses `PENDING`.
+
+`Workspace` and `User` still have the columns that `MigrationRun` and `Token`
+replaced (`status`, `destination_statuses`, `oidc_access_token`...). Do not use
+them.
+
 ### Feature flags
 
-Only `admin-reporting` is created by a migration, as inactive. For the other
-flags, a missing row counts as active, except for `file-integrity-tracking`. On
-a fresh database, create `read-only-mode` as inactive in the admin, or nothing
-synchronizes.
+`admin-reporting` and `resume-failed-migrations` are created by a migration, as
+inactive. For the other flags, a missing row counts as active, except for
+`file-integrity-tracking`. On a fresh database, create `read-only-mode` as
+inactive in the admin, or nothing synchronizes.
 
 | Flag | If missing | When active |
 |---|---|---|
@@ -214,6 +246,7 @@ synchronizes.
 | `auto-validate-new-users` | Active | New users are active at once; otherwise they wait on `/account-pending` |
 | `file-integrity-tracking` | Inactive | Integrity check for workspaces following the flag |
 | `admin-reporting` | Inactive | The organization admin page (`/org-admin`) and its API |
+| `resume-failed-migrations` | Active | A failed run to Drive can be resumed or restarted |
 
 #### Enabling a flag for chosen users
 
@@ -225,68 +258,58 @@ means activating the flag; the list can then be emptied.
 `FeatureFlag.values_for(user)` resolves every flag for a user in one query:
 active, or `user` in the list, and a missing row counts as on.
 `is_feature(name, user)` and `GET api/v1.0/feature-flags` (for the signed-in
-user) go through it. Only `allow-new-tasks` and `read-only-mode` read the
-list: `admin-reporting` and `file-integrity-tracking` have their own check, and
+user) go through it. Only `allow-new-tasks`, `read-only-mode` and
+`resume-failed-migrations` read the list: `admin-reporting` and
+`file-integrity-tracking` have their own check, and
 `auto-validate-new-users` is read before the user exists.
 
 ## Authentication
 
-Several tokens are involved, each with its own flow:
+An instance needs up to three kinds of access. Only the first one is the same
+everywhere: the other two depend on the connectors it enables.
 
-- **Login to the migrator**: OIDC with `mozilla-django-oidc`
-  (`core/authentication/`). Keycloak in development, ProConnect in production.
-  The OIDC tokens are kept, encrypted (`core/encryption.py`), to call Drive on
-  behalf of the user.
-- **Drive**, `DRIVE_AUTH_MODE`. With `DRIVE_SHARE_MEMBERS` (default), the
-  workspace members also become owners of the root item:
-  - `service_account` (default): OAuth2 client credentials
-    (`DRIVE_OIDC_TOKEN_ENDPOINT`, `DRIVE_OIDC_CLIENT_ID`,
-    `DRIVE_OIDC_CLIENT_SECRET`); the migration user is shared as owner of the
-    created items.
-  - `user_token`: the user's OIDC token, refreshed with
-    `OIDC_OP_TOKEN_ENDPOINT` and the migrator's OIDC client; Drive makes the
-    token holder the owner.
-    `DRIVE_ACCOUNT_POLICY` says whether the user must have logged in to Drive
-    before.
-- **Resana as source**: a separate PKCE login against the Resana Keycloak
-  (`resana-migrator` client) through the Interstis bridge, MFA included
-  (`core/api/views/resana_auth.py`, `core/sources/resana/migrator_auth.py`,
-  `token_manager.py`). Its endpoints are only mounted when
-  `EXTRA_API_URL_MODULES` contains `core.sources.resana.urls`.
-- **Resana as destination**: technical account (`RESANA_AUTH_USER` /
-  `RESANA_AUTH_PASSWORD`).
+| Access | Needed | Set by |
+|---|---|---|
+| The user logs in to the migrator | Always | `OIDC_*` settings, any OpenID Connect provider that returns an email |
+| The migrator reads the source | If the source requires it | The source connector |
+| The migrator writes to the destination | If the destination requires it | The destination connector |
+
+A connector gets its access in one of these ways:
+
+- **None**, as for the local folder and the archive.
+- **A technical account**, set by the operator and shared by all migrations.
+- **The user's login to the migrator**, when the platform accepts the same
+  login provider. Its token is used as is, or exchanged for another one
+  (`core/menshen.py`).
+- **A separate login** of the user on the platform.
+
+The [page of each connector](./connectors/README.md) says which ones it
+supports and how to set them.
+
+Users' tokens are stored encrypted in `Token` rows (`core/encryption.py`),
+because a migration runs in the background, after the user has left. A run
+keeps the tokens it started with.
 
 ## Cross-cutting concerns
 
-- **HTTP retries**: every platform API call goes through `RetryingSession`
+- **HTTP retries**: calls to platform APIs go through `RetryingSession`
   (`core/retrying_session.py`), which retries transient errors with
   exponential backoff (`*_RETRY_*` settings per platform). In a web request,
-  `limited_retries(...)` caps the attempts so the request answers in time. The
-  login flows (`core/sources/resana/migrator_auth.py`,
-  `core/authentication/backends.py`) call `requests` directly.
+  `limited_retries(...)` caps the attempts so the request answers in time.
+  Exceptions: the login flows (`core/sources/resana/migrator_auth.py`,
+  `core/authentication/backends.py`), the Osmose file downloads and S3.
 - **Storage**: S3 compatible (MinIO in development). Used by the archive
   destination, the Resana import and the rejected files archive.
 - **Integrity check**: opt-in per-file report, see
   [migration-integrity-check.md](./migration-integrity-check.md).
-- **Observability**: Sentry (`SENTRY_DSN`), PostHog events
-  such as `workspaces_synchronized`, `migration_started` and
-  `migration_finished` (`core/analytics.py`), Celery
-  Flower, and the Django admin for runs and their reports.
+- **Usage events**, such as `migration_started`, are optional. They all go
+  through `posthog_capture` (`core/analytics.py`), which does nothing without a
+  `POSTHOG_KEY`. PostHog is the only tool supported today.
+- **Observability**: the Django admin for runs and their reports, Celery Flower,
+  and optionally Sentry (`SENTRY_DSN`).
 - **Operations commands** (`core/management/commands/`):
   `refresh_resana_jobs` (a Helm CronJob every minute, by hand in local),
-  `set_workspaces_status_none` (resets every workspace),
+  `set_workspaces_status_none` (clears every run),
+  `keep_resana_sessions_alive` (keeps the Resana logins of waiting runs valid;
+  meant to run every 15 minutes, but the Helm chart does not schedule it),
   `celery_liveness` / `celery_readiness` (Kubernetes probes).
-
-## Adding a platform
-
-- **New source**: subclass `AbstractSourceBackend` with `source_type` and
-  `label`, implement the three abstract methods, point `SOURCE_BACKEND` to it.
-  Use the hooks if the platform needs a lock or extra rights during the run.
-- **New destination**: subclass `AbstractDestinationBackend` with `name` and
-  `label`, implement `export`, which must set the destination status and send
-  the end-of-migration mail, and add it to `DESTINATION_BACKENDS`. Implement
-  `check_integrity` to make it part of the integrity report. To offer it in the
-  frontend, update `core/migrationTarget.ts`, which hardcodes the destinations.
-- Wrap its HTTP calls in a `RetryingSession`: it needs the
-  `<PREFIX>_RETRY_MAX_ATTEMPTS`, `_WAIT_MULTIPLIER` and `_WAIT_MIN` settings,
-  and only replays a POST with `retry=True`.
